@@ -96,6 +96,7 @@ const changes = {
   'turned into a draft': (g) => { g.pr.draft = true; },
   'pull request closed': (g) => { g.pr.state = 'closed'; },
   'other target branch': (g) => { g.pr.base.ref = 'other'; },
+  'main moved on': (g) => { g.pr.base.sha = 'd'.repeat(40); },
   'risky file added': (g) => { g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x' }); },
   'harmless file changed': (g) => { g.files[0].patch = '+y'; },
   'checks started failing': (g) => { g.ci = 'failure'; },

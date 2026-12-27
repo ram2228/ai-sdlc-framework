@@ -153,7 +153,7 @@ async function assess(number, branch) {
   const about = (item) => item.number === number;
   // Every input of this judgement, to compare it with another reading.
   const inputs = JSON.stringify([
-    sha, pr.body, pr.draft, pr.base.ref, pr.head.ref, files, ci,
+    sha, pr.body, pr.draft, pr.base.ref, pr.base.sha, pr.head.ref, files, ci,
     decisions.filter(about), automatic.mode, automatic.story, automatic.reviews.filter(about),
   ]);
   return { pr, sha, result, ci, automatic, inputs, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
