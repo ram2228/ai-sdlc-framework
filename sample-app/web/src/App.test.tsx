@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { App } from './App';
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const gate = (position: number) => ({ position, name: `Gate ${position}`, question: `Question ${position}?` });
@@ -38,6 +39,32 @@ test('shows no count while loading', () => {
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
+});
+
+test('stops waiting after 10 seconds, and gives a new try its own 10 seconds', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(9_999));
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('alert').textContent).toContain('could not be loaded');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  await act(() => vi.advanceTimersByTimeAsync(9_999));
+  expect(screen.getByText('Loading…')).toBeTruthy();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(screen.getByRole('alert')).toBeTruthy();
+});
+
+test('shows the gates when the answer comes in time', async () => {
+  vi.useFakeTimers();
+  const later = () => new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json([gate(1), gate(2)])), 5_000));
+  vi.stubGlobal('fetch', vi.fn(later));
+  render(<App />);
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  expect(screen.getByText('2 gates')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 const failThenHold = () => {

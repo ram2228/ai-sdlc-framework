@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 
 type Gate = { position: number; name: string; question: string };
 
+const LONGEST_WAIT = 10_000;
+
 const takeFocus = (element: HTMLElement | null) => element?.focus();
 
 export function App() {
@@ -11,10 +13,12 @@ export function App() {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    const timer = setTimeout(() => setFailed(true), LONGEST_WAIT);
     fetch('/api/gates')
       .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
       .then(setGates)
       .catch(() => setFailed(true));
+    return () => clearTimeout(timer);
   }, [attempt]);
 
   const tryAgain = () => {
