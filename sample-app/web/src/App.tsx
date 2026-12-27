@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 
 type Gate = { position: number; name: string; question: string };
 
+const takeFocus = (element: HTMLElement | null) => element?.focus();
+
 export function App() {
   const [gates, setGates] = useState<Gate[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -20,6 +22,9 @@ export function App() {
     setAttempt((previous) => previous + 1);
   };
 
+  // "Try again" disappears while loading, so give the focus to what replaces it. Never on the first load.
+  const focusAfterRetry = attempt > 0 ? takeFocus : undefined;
+
   return (
     <main>
       <h1>Four approval gates</h1>
@@ -27,13 +32,17 @@ export function App() {
       {failed && (
         <p>
           <span role="alert">The gates could not be loaded. Please try again.</span>{' '}
-          <button type="button" onClick={tryAgain}>
+          <button type="button" onClick={tryAgain} ref={focusAfterRetry}>
             Try again
           </button>
         </p>
       )}
       {!failed && !gates && <p>Loading…</p>}
-      {!failed && gates && <p>{gates.length === 1 ? '1 gate' : `${gates.length} gates`}</p>}
+      {!failed && gates && (
+        <p tabIndex={-1} ref={focusAfterRetry}>
+          {gates.length === 1 ? '1 gate' : `${gates.length} gates`}
+        </p>
+      )}
       <ol>
         {gates?.map((gate) => (
           <li key={gate.position}>
