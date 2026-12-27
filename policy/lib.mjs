@@ -1,4 +1,5 @@
 // Pure decision logic: no network access, so every rule here is unit tested.
+import { createHash } from 'node:crypto';
 
 export const RISKS = ['routine', 'normal', 'high', 'critical'];
 
@@ -162,7 +163,11 @@ export function canReviewAutomatically(files) {
   });
 }
 
-const REVIEW_TITLE = /^claude review number=(\d+) sha=([0-9a-f]{40})$/;
+const REVIEW_TITLE = /^claude review number=(\d+) sha=([0-9a-f]{40}) story=([0-9a-f]{64})$/;
+
+// Identifies the exact story text. Any edit to the title or body gives another value.
+export const storyFingerprint = ({ number, title, body }) =>
+  createHash('sha256').update(JSON.stringify([number, title, body ?? ''])).digest('hex');
 
 // The review workflow succeeds only for a valid "approve". Every other ending is not an approval.
 export function parseAutomaticReview(run, { defaultBranch, reviewWorkflow }) {
@@ -170,7 +175,7 @@ export function parseAutomaticReview(run, { defaultBranch, reviewWorkflow }) {
   if (!match || run.event !== 'workflow_dispatch' || run.head_branch !== defaultBranch) return null;
   if (run.path?.split('@')[0] !== `.github/workflows/${reviewWorkflow}`) return null;
   const verdict = run.status !== 'completed' ? 'pending' : run.conclusion === 'success' ? 'approve' : 'revise';
-  return { number: Number(match[1]), sha: match[2], verdict, runNumber: run.run_number };
+  return { number: Number(match[1]), sha: match[2], story: match[3], verdict, runNumber: run.run_number };
 }
 
 // Numbers the lines under "Acceptance criteria" in a story: C1, C2 and so on. Indented lines belong to the line above.
@@ -213,7 +218,7 @@ export function checkReview(text, sha, expected) {
   return problems;
 }
 
-// automatic = { mode, reviews }. Only mode "active" lets an automatic review count.
+// automatic = { mode, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
 export function evaluate({ number, sha, files, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
@@ -221,7 +226,7 @@ export function evaluate({ number, sha, files, decisions, automatic = { mode: 'o
   );
   const eligible = canReviewAutomatically(files);
   const automaticVerdict =
-    automatic.reviews.filter((r) => r.number === number && r.sha === sha).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
+    automatic.reviews.filter((r) => r.number === number && r.sha === sha && r.story === automatic.story).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
   // The owner's recorded result always comes first. The automatic one only fills a gap.
   if (automatic.mode === 'active' && eligible && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
     verdicts['independent-review'] = 'approve';

@@ -12,6 +12,7 @@ import {
   parseDecisions,
   pickNextStory,
   protectedPaths,
+  storyFingerprint,
 } from './lib.mjs';
 
 const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
@@ -52,11 +53,13 @@ async function loadDecisions(branch) {
   return runs.flatMap((r) => parseDecisions(r, { ownerId: config.ownerId, defaultBranch: branch }));
 }
 
-async function loadAutomatic(branch) {
+async function loadAutomatic(branch, pr) {
   if (config.automaticReview === 'off') return { mode: 'off', reviews: [] };
   const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
-  return { mode: config.automaticReview, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
+  // Without a trusted story there is nothing to review against.
+  const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
+  return { mode: config.automaticReview, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function ciState(sha) {
@@ -130,7 +133,7 @@ async function evaluatePr(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
   if (pr.state !== 'open' || pr.base.ref !== branch) return;
   const sha = pr.head.sha;
-  const [files, decisions, ci, automatic] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha), loadAutomatic(branch)]);
+  const [files, decisions, ci, automatic] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha), loadAutomatic(branch, pr)]);
   const result = evaluate({ number, sha, files, decisions, automatic });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
@@ -142,8 +145,8 @@ async function evaluatePr(number, branch) {
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
 
   const sameRepo = pr.head.repo?.full_name === repo;
-  if (automatic.mode !== 'off' && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
-    await dispatch(config.reviewWorkflow, branch, { number: String(number), sha });
+  if (automatic.mode !== 'off' && automatic.story && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
+    await dispatch(config.reviewWorkflow, branch, { number: String(number), sha, story: automatic.story });
     // In active mode, wait for the automatic review before asking the owner for anything.
     if (automatic.mode === 'active') return;
   }
@@ -156,7 +159,7 @@ async function evaluatePr(number, branch) {
   }
   if (!byClaude || pr.draft || ci !== 'success' || !result.allowed) return;
   // Look again just before merging, in case the owner started a new decision meanwhile.
-  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch), automatic }).allowed) return;
+  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch), automatic: await loadAutomatic(branch, pr) }).allowed) return;
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
@@ -203,12 +206,13 @@ async function loadStory(pr) {
   if (!number) throw new Error('The pull request does not say which story it closes.');
   const story = await gh('GET', `/issues/${number}`);
   if (story.pull_request || story.user.id !== config.ownerId) throw new Error(`#${number} is not a story written by the owner.`);
-  return { ...story, criteria: acceptanceCriteria(story.body) };
+  return { ...story, criteria: acceptanceCriteria(story.body), fingerprint: storyFingerprint(story) };
 }
 
 // Prints the story for the reviewer, with a number on every criterion.
 async function printStory() {
   const story = await loadStory(await gh('GET', `/pulls/${process.env.NUMBER}`));
+  if (story.fingerprint !== process.env.STORY) throw new Error('The story has changed since this review was started.');
   if (!story.criteria.length) throw new Error('The story has no acceptance criteria.');
   const criteria = story.criteria.map((c) => `${c.id}: ${c.text}`).join('\n');
   console.log(`# Story\n\n${story.title}\n\n${story.body}\n\n# Criteria to answer, each exactly once\n\n${criteria}`);
@@ -225,14 +229,16 @@ async function checkAutomaticReview() {
   }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
   const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
-  const problems = checkReview(text, sha, (await loadStory(pr)).criteria.map((c) => c.id));
+  const story = await loadStory(pr);
+  const problems = checkReview(text, sha, story.criteria.map((c) => c.id));
+  if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');
   if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
   if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
   const shadow = config.automaticReview !== 'active';
   const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
   await comment(
     NUMBER,
-    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${problems.length ? 'revise' : 'approve'} for commit ${sha}\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
+    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${problems.length ? 'revise' : 'approve'} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
   );
   if (problems.length) throw new Error(problems.join(' '));
 }

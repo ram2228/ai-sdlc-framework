@@ -1,6 +1,6 @@
 name: Claude review
 # First-pass review of low-risk changes. The run succeeds only for a valid approval of this exact commit.
-run-name: claude review number=${{ inputs.number }} sha=${{ inputs.sha }}
+run-name: claude review number=${{ inputs.number }} sha=${{ inputs.sha }} story=${{ inputs.story }}
 on:
   workflow_dispatch:
     inputs:
@@ -10,10 +10,14 @@ on:
       sha:
         description: Full commit
         required: true
+      story:
+        description: SHA-256 of the story text
+        required: true
 permissions: {}
 env:
   NUMBER: ${{ inputs.number }}
   SHA: ${{ inputs.sha }}
+  STORY: ${{ inputs.story }}
 jobs:
   # The reviewer has no tools at all: it reads one text and writes one answer.
   review:

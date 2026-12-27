@@ -15,6 +15,7 @@ import {
   parseDecisions,
   pickNextStory,
   protectedPaths,
+  storyFingerprint,
 } from './lib.mjs';
 
 const OWNER = 1;
@@ -295,8 +296,9 @@ test('finds every criterion in a story', () => {
 });
 
 const reviewCtx = { defaultBranch: 'main', reviewWorkflow: 'claude-review.yml' };
+const STORY = storyFingerprint({ number: 3, title: 'T', body: 'B' });
 const reviewRun = (over = {}) => ({
-  display_title: `claude review number=7 sha=${SHA}`, path: '.github/workflows/claude-review.yml', event: 'workflow_dispatch',
+  display_title: `claude review number=7 sha=${SHA} story=${STORY}`, path: '.github/workflows/claude-review.yml', event: 'workflow_dispatch',
   head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 1, ...over,
 });
 
@@ -306,15 +308,15 @@ test('an automatic review counts only from its own workflow on the default branc
     assert.equal(parseAutomaticReview(reviewRun({ conclusion }), reviewCtx).verdict, 'revise', conclusion);
   }
   assert.equal(parseAutomaticReview(reviewRun({ status: 'in_progress', conclusion: null }), reviewCtx).verdict, 'pending');
-  for (const over of [{ path: '.github/workflows/evil.yml' }, { head_branch: 'claude/x' }, { event: 'push' }, { display_title: `claude review number=7 sha=${SHA.slice(0, 7)}` }]) {
+  for (const over of [{ path: '.github/workflows/evil.yml' }, { head_branch: 'claude/x' }, { event: 'push' }, { display_title: `claude review number=7 sha=${SHA.slice(0, 7)} story=${STORY}` }, { display_title: `claude review number=7 sha=${SHA}` }]) {
     assert.equal(parseAutomaticReview(reviewRun(over), reviewCtx), null, JSON.stringify(over));
   }
 });
 
 test('an automatic approval counts in active mode only, and never for risky changes', () => {
-  const approve = [{ number: 7, sha: SHA, verdict: 'approve', runNumber: 1 }];
-  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA) =>
-    evaluate({ number: 7, sha, files, decisions, automatic: { mode, reviews } }).allowed;
+  const approve = [{ number: 7, sha: SHA, story: STORY, verdict: 'approve', runNumber: 1 }];
+  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
+    evaluate({ number: 7, sha, files, decisions, automatic: { mode, reviews, story } }).allowed;
   const app = [changed('web/src/App.tsx')];
   assert.equal(allowed('active', app), true);
   assert.equal(allowed('shadow', app), false);
@@ -325,6 +327,10 @@ test('an automatic approval counts in active mode only, and never for risky chan
   assert.equal(allowed('active', app, [...approve, { ...approve[0], verdict: 'revise', runNumber: 2 }]), false, 'newer revise');
   assert.equal(allowed('active', app, approve, [decision('independent-review', 'revise')]), false, 'owner said revise');
   assert.equal(allowed('active', app, approve, [decision('independent-review', 'pending')]), false, 'owner is deciding');
+  for (const edited of [{ number: 3, title: 'T', body: 'B ' }, { number: 3, title: 't', body: 'B' }, { number: 4, title: 'T', body: 'B' }]) {
+    assert.equal(allowed('active', app, approve, [], SHA, storyFingerprint(edited)), false, 'story edited after the review');
+  }
+  assert.equal(allowed('active', app, approve, [], SHA, null), false, 'no trusted story');
 });
 
 test('the automatic reviewer has no tools and cannot write', () => {
