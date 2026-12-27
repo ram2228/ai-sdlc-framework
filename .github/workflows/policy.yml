@@ -2,7 +2,7 @@ name: Policy
 # Runs after CI or a decision finishes. Only the default branch is checked out, and no pull request code runs.
 on:
   workflow_run:
-    workflows: [CI, Owner decision]
+    workflows: [CI, Owner decision, Claude review]
     types: [completed]
   workflow_dispatch:
     inputs:

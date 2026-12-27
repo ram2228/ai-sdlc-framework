@@ -1,6 +1,17 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
 import { readFileSync } from 'node:fs';
-import { evaluate, isManifest, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
+import {
+  canReviewAutomatically,
+  checkReview,
+  evaluate,
+  isManifest,
+  isReviewLink,
+  nextFixStep,
+  parseAutomaticReview,
+  parseDecisions,
+  pickNextStory,
+  protectedPaths,
+} from './lib.mjs';
 
 const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_API_URL: api = 'https://api.github.com' } = process.env;
@@ -38,6 +49,13 @@ const dispatch = (workflow, ref, inputs) => gh('POST', `/actions/workflows/${wor
 async function loadDecisions(branch) {
   const runs = await list(`/actions/workflows/${config.decisionWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   return runs.flatMap((r) => parseDecisions(r, { ownerId: config.ownerId, defaultBranch: branch }));
+}
+
+async function loadAutomatic(branch) {
+  if (config.automaticReview === 'off') return { mode: 'off', reviews: [] };
+  const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
+  const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
+  return { mode: config.automaticReview, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function ciState(sha) {
@@ -111,8 +129,8 @@ async function evaluatePr(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
   if (pr.state !== 'open' || pr.base.ref !== branch) return;
   const sha = pr.head.sha;
-  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha)]);
-  const result = evaluate({ number, sha, files, decisions });
+  const [files, decisions, ci, automatic] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha), loadAutomatic(branch)]);
+  const result = evaluate({ number, sha, files, decisions, automatic });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
   await gh('POST', `/statuses/${sha}`, {
@@ -122,15 +140,22 @@ async function evaluatePr(number, branch) {
   });
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
 
+  const sameRepo = pr.head.repo?.full_name === repo;
+  if (automatic.mode !== 'off' && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
+    await dispatch(config.reviewWorkflow, branch, { number: String(number), sha });
+    // In active mode, wait for the automatic review before asking the owner for anything.
+    if (automatic.mode === 'active') return;
+  }
+  if (automatic.mode === 'active' && result.automaticVerdict === 'pending') return;
   await askOwner(pr, result, ci);
 
-  const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
+  const byClaude = sameRepo && pr.head.ref.startsWith('claude/');
   if (byClaude && (ci === 'failure' || result.rejected.length)) {
     return requestFix(pr, ci === 'failure' ? 'checks failed' : 'review said revise', branch);
   }
   if (!byClaude || pr.draft || ci !== 'success' || !result.allowed) return;
   // Look again just before merging, in case the owner started a new decision meanwhile.
-  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch) }).allowed) return;
+  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch), automatic }).allowed) return;
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
@@ -171,6 +196,29 @@ function checkPaths() {
   if (blocked.length) throw new Error(`Claude may not change the controls. A person must change: ${blocked.join(', ')}`);
 }
 
+// Runs in the review workflow, in a job without AI. It fails unless the review is a valid approval.
+async function checkAutomaticReview() {
+  const { NUMBER, SHA: sha, REVIEW_FILE } = process.env;
+  let text = '';
+  try {
+    text = readFileSync(REVIEW_FILE, 'utf8');
+  } catch {
+    // An absent review is handled below as invalid.
+  }
+  const pr = await gh('GET', `/pulls/${NUMBER}`);
+  const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
+  const problems = checkReview(text, sha);
+  if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
+  if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
+  const shadow = config.automaticReview !== 'active';
+  const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
+  await comment(
+    NUMBER,
+    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${problems.length ? 'revise' : 'approve'} for commit ${sha}\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
+  );
+  if (problems.length) throw new Error(problems.join(' '));
+}
+
 async function onEvent() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   const branch = await defaultBranch();
@@ -180,9 +228,11 @@ async function onEvent() {
   const [decision] = parseDecisions(run, { ownerId: config.ownerId, defaultBranch: branch });
   if (decision?.kind === 'scope') return startNextStory(branch);
   if (decision) return evaluatePr(decision.number, branch);
+  const review = parseAutomaticReview(run, { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow });
+  if (review) return evaluatePr(review.number, branch);
   const pulls = (await list('/pulls?state=open')).filter((p) => p.head.sha === run.head_sha);
   for (const pr of pulls) await evaluatePr(pr.number, branch);
 }
 
-const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, event: onEvent };
+const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, 'check-review': checkAutomaticReview, event: onEvent };
 await commands[process.argv[2]]();

@@ -4,5 +4,7 @@
   "decisionWorkflow": "owner-decision.yml",
   "ciWorkflow": "ci.yml",
   "workWorkflow": "claude-work.yml",
+  "reviewWorkflow": "claude-review.yml",
+  "automaticReview": "shadow",
   "statusContext": "policy/merge-allowed"
 }
