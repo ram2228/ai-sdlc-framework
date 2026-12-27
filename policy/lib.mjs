@@ -171,7 +171,7 @@ const NOT_AUTOMATIC = [
   /(crypt|cipher|hash|seed|schema)/i,
 ];
 // The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
-const TRIED = /\.(java|tsx?|css|md)$/;
+const TRIED = /\.(java|tsx?)$/;
 const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
 
 // Code that calls the database layer can return a record to the wrong person. Two reviews by the same

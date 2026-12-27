@@ -254,7 +254,7 @@ test('a decision for another pull request does not count', () => {
 const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', ...over });
 
 test('automatic review is only for readable, low-risk changes', () => {
-  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/styles.css', 'README.md', 'api/src/main/java/x/Gate.java']) {
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/useGates.ts', 'api/src/main/java/x/Gate.java']) {
     assert.equal(canReviewAutomatically([changed(path)]), true, path);
   }
   const never = [
@@ -262,7 +262,7 @@ test('automatic review is only for readable, low-risk changes', () => {
     'pyproject.toml', 'requirements-dev.txt', 'yarn.lock', 'composer.json', 'go.mod', 'web/Dockerfile', 'compose.yaml', 'docker-compose.yml',
     'infra/main.ts', 'main.tf', 'deploy/run.ts', 'scripts/backup.sh', 'db/migration/V2.sql', 'src/db/schema.ts', 'db/seeds/users.ts',
     'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
-    'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'LICENSE',
+    'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'web/src/styles.css', 'README.md', 'LICENSE',
     'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
   ];
   for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
@@ -284,7 +284,9 @@ test('code that calls the database layer stays normal, but the automatic review 
 });
 
 test('one excluded file excludes the whole pull request', () => {
-  assert.equal(canReviewAutomatically([changed('web/src/App.tsx'), changed('web/vite.config.ts')]), false);
+  for (const other of ['web/vite.config.ts', 'web/src/styles.css', 'README.md']) {
+    assert.equal(canReviewAutomatically([changed('web/src/App.tsx'), changed(other)]), false, other);
+  }
 });
 
 test('binary, renamed-only, empty and test-removing changes are excluded', () => {

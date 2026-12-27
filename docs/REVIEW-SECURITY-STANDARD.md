@@ -30,7 +30,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
-- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, removed tests, and every file that is not Java, TypeScript, CSS or Markdown. One such file excludes the whole pull request.
+- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, removed tests, and every file that is not Java or TypeScript. One such file excludes the whole pull request.
 - It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
 - The reviewer must also say whether the change affects access, the separation of companies or people, or private data. Only a clear "no" with a reason counts. "Yes", "uncertain" or no answer means that an independent review is needed. The code in `policy/lib.mjs` enforces this. It catches honest doubt, but a wrong "no" is possible, so it is not a security boundary.
 - The checks must still pass, and the owner can still say revise.
