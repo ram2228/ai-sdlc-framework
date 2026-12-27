@@ -1,8 +1,6 @@
 name: Policy
-# pull_request_target is safe here: only the default branch is checked out, and no pull request code runs.
+# Runs after CI or a decision finishes. Only the default branch is checked out, and no pull request code runs.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
   workflow_run:
     workflows: [CI, Owner decision]
     types: [completed]

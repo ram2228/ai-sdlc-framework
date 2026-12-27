@@ -121,7 +121,6 @@ async function checkDecision() {
 async function onEvent() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   const branch = await defaultBranch();
-  if (event.pull_request) return evaluatePr(event.pull_request.number, branch);
   if (event.inputs?.number) return evaluatePr(Number(event.inputs.number), branch);
   const run = event.workflow_run;
   if (!run) return startNextStory(branch);
