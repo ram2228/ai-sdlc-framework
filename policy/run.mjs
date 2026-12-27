@@ -185,10 +185,11 @@ async function evaluatePr(number, branch) {
   }
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
-  // GitHub does not close the story when a workflow's own token merges. Left open, it would be built again.
-  const story = await loadStory(pr).catch(() => null);
-  if (story) await gh('PATCH', `/issues/${story.number}`, { state: 'closed', state_reason: 'completed' });
   await dispatch(config.ciWorkflow, branch, {});
+  // GitHub does not close the story when a workflow's own token merges. Left open, it could be built again.
+  // If the story cannot be trusted or closed, this fails here, so no other story is started.
+  const story = await loadStory(pr);
+  await gh('PATCH', `/issues/${story.number}`, { state: 'closed', state_reason: 'completed' });
   await startNextStory(branch);
 }
 

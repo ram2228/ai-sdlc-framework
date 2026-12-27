@@ -18,7 +18,7 @@ const stories = {
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
-async function runPolicy({ mode = 'active', change = () => {}, during = () => {} } = {}) {
+async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false } = {}) {
   const github = {
     pr: {
       number: 7, state: 'open', draft: false, body: 'Closes #3', labels: [], base: { ref: 'main', sha: 'b'.repeat(40) },
@@ -35,12 +35,14 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
   };
   let looks = 0;
   const writes = [];
+  let error = null;
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname.replace('/repos/o/r', '');
     let body = '';
     req.on('data', (chunk) => (body += chunk)).on('end', () => {
       const send = (data) => res.setHeader('content-type', 'application/json').end(JSON.stringify(data));
       if (req.method !== 'GET') {
+        if (path === github.refuse) return res.writeHead(500).end('refused');
         writes.push({ call: `${req.method} ${path}`, body: body && JSON.parse(body) });
         return send({});
       }
@@ -54,6 +56,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       if (path.includes('owner-decision.yml')) return runs(github.decisions);
       if (path.includes('claude-review.yml')) return runs(github.reviews);
       if (path.includes('/ci.yml/')) return runs([{ run_number: 1, status: 'completed', conclusion: github.ci }]);
+      if (path === '/issues') return send(github.backlog ?? []);
       if (path.startsWith('/issues/') && !path.endsWith('/comments')) return send(github.stories[path.split('/')[2]]);
       return send(path.includes('/runs') ? { workflow_runs: [] } : []);
     });
@@ -66,12 +69,12 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config, automaticReview: mode }));
     writeFileSync(join(dir, 'event.json'), JSON.stringify({ inputs: { number: '7' } }));
     const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json') };
-    await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), 'event'], { env }, (e, out, err) => (e ? fail(new Error(err)) : done())));
+    await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), 'event'], { env }, (e, out, err) => { error = e && err; return e && !mayFail ? fail(new Error(err)) : done(); }));
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
-  return { writes, merge: writes.find((w) => w.call === 'PUT /pulls/7/merge') };
+  return { writes, error, merge: writes.find((w) => w.call === 'PUT /pulls/7/merge') };
 }
 
 const decisionRun = (over = {}) => ({
@@ -88,6 +91,39 @@ test('after a merge the story is closed', async () => {
   const calls = writes.map((w) => w.call);
   assert.deepEqual(writes.find((w) => w.call === 'PATCH /issues/3')?.body, { state: 'closed', state_reason: 'completed' });
   assert.ok(calls.indexOf('PATCH /issues/3') > calls.indexOf('PUT /pulls/7/merge'));
+});
+
+// The owner approved this pull request and the scope, and story 12 is waiting to be started.
+const nextStoryWaiting = (g) => {
+  const title = decisionRun().display_title.replace('verdict=revise', 'verdict=approve');
+  g.decisions = [
+    decisionRun({ display_title: title }),
+    decisionRun({ run_number: 6, display_title: title.replace('review=true', 'review=false').replace('scope=false', 'scope=true').replace(/number=.*/, 'number=1 sha=-') }),
+  ];
+  g.backlog = [{ number: 12, state: 'open', title: 'Next', body: '', user: { id: OWNER }, labels: [{ name: 'story' }] }];
+};
+const startedStories = (writes) => writes.filter((w) => w.call === 'POST /actions/workflows/claude-work.yml/dispatches').map((w) => w.body.inputs.number);
+
+test('the next story starts only after the finished one is closed', async () => {
+  const { writes } = await runPolicy({ mode: 'off', change: nextStoryWaiting });
+  const calls = writes.map((w) => w.call);
+  assert.deepEqual(startedStories(writes), ['12']);
+  assert.ok(calls.indexOf('PATCH /issues/3') < calls.indexOf('POST /actions/workflows/claude-work.yml/dispatches'));
+});
+
+test('no other story starts, and the run fails, when the finished story cannot be closed', async () => {
+  const problems = {
+    'story cannot be loaded': (g) => { delete g.stories[3]; },
+    'story written by someone else': (g) => { g.stories[3].user.id = 666; },
+    'no story linked': (g) => { g.pr.body = ''; },
+    'closing is refused': (g) => { g.refuse = '/issues/3'; },
+  };
+  for (const [name, apply] of Object.entries(problems)) {
+    const { writes, merge, error } = await runPolicy({ mode: 'off', mayFail: true, change: (g) => { nextStoryWaiting(g); apply(g); } });
+    assert.ok(merge, name);
+    assert.ok(error, name);
+    assert.deepEqual(startedStories(writes), [], name);
+  }
 });
 
 test('nothing is closed without a merge', async () => {
