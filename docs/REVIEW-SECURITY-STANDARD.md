@@ -73,7 +73,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 - **Owner's login on a shared computer.** A local Claude session that can use the owner's saved GitHub login could start a decision. GitHub cannot tell the difference. `CLAUDE.md` forbids it, but that is a rule and not a lock. To close the gap, give local sessions a separate limited login.
 - **A person with write access** could push a branch with their own workflow. The environment protects Claude's token, but such a workflow could still set a false status. Today only the owner has write access. Review this before adding anyone.
 - **Claude's subscription token** is still present in the job that runs Claude Code, so a flaw in Claude Code itself could expose it. Use trusted stories and synthetic data only.
-- **The time between the last check and the merge** is very short but not zero. A decision started in that moment may come too late. Revert the pull request if that happens.
+- **The time between the last check and the merge** is very short but not zero. Before merging, the policy reads everything twice more and stops if any input has changed, but GitHub offers no way to lock all of it during the merge call. GitHub itself refuses a different commit. Any other change in that moment may come too late. Revert the pull request if that happens.
 - **Private repositories on GitHub Free** cannot enforce branch rules. There, the policy workflow still controls automatic merges, but someone with write access could merge by hand.
 - **An administrator** can change any of this.
 

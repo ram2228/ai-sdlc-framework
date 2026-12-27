@@ -53,14 +53,12 @@ async function loadDecisions(branch) {
   return runs.flatMap((r) => parseDecisions(r, { ownerId: config.ownerId, defaultBranch: branch }));
 }
 
-const storyText = (pr) => loadStory(pr).then((s) => s.fingerprint, () => null);
-
 async function loadAutomatic(branch, pr) {
   if (config.automaticReview === 'off') return { mode: 'off', reviews: [] };
   const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
   // Without a trusted story there is nothing to review against.
-  const story = await storyText(pr);
+  const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
   return { mode: config.automaticReview, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
@@ -152,15 +150,13 @@ async function assess(number, branch) {
   });
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
   const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
-  return { pr, sha, result, ci, automatic, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
-}
-
-// assess() reads many things at once, so something may change while it is reading.
-// This reads the pull request and its story once more and compares them with what was judged.
-async function stillAsJudged({ pr, automatic }) {
-  const now = await gh('GET', `/pulls/${pr.number}`);
-  const same = now.head.sha === pr.head.sha && now.body === pr.body && now.state === pr.state && now.draft === pr.draft && now.base.ref === pr.base.ref;
-  return same && (automatic.mode === 'off' || (await storyText(now)) === automatic.story);
+  const about = (item) => item.number === number;
+  // Every input of this judgement, to compare it with another reading.
+  const inputs = JSON.stringify([
+    sha, pr.body, pr.draft, pr.base.ref, pr.head.ref, files, ci,
+    decisions.filter(about), automatic.mode, automatic.story, automatic.reviews.filter(about),
+  ]);
+  return { pr, sha, result, ci, automatic, inputs, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
 }
 
 async function evaluatePr(number, branch) {
@@ -181,10 +177,12 @@ async function evaluatePr(number, branch) {
     return requestFix(pr, ci === 'failure' ? 'checks failed' : 'review said revise', branch);
   }
   if (!first.mayMerge) return;
-  // Judge again from scratch just before merging: the commit, the linked story, its text,
-  // the files or a decision may have changed since the first look.
-  const last = await assess(number, branch);
-  if (!last?.mayMerge || last.sha !== sha || !(await stillAsJudged(last))) return console.log(`#${number} changed. Not merged.`);
+  // One reading takes many calls, so something may change halfway through it. Read everything
+  // twice more, and merge only if every input is still the same as in the first reading.
+  for (let i = 0; i < 2; i++) {
+    const again = await assess(number, branch);
+    if (!again?.mayMerge || again.inputs !== first.inputs) return console.log(`#${number} changed. Not merged.`);
+  }
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});

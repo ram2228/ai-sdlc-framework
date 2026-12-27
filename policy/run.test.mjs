@@ -87,48 +87,50 @@ test('trial and off mode never merge on an automatic review', async () => {
   for (const mode of ['shadow', 'off']) assert.equal((await runPolicy({ mode })).merge, undefined, mode);
 });
 
-test('a change between the first look and the merge stops the merge', async () => {
-  const changes = {
-    'linked to another story': (g) => (g.pr.body = 'Closes #9'),
-    'no story linked': (g) => (g.pr.body = ''),
-    'story text edited': (g) => (g.stories[3].body += '\n- One more'),
-    'new commit': (g) => (g.pr.head.sha = 'c'.repeat(40)),
-    'turned into a draft': (g) => (g.pr.draft = true),
-    'pull request closed': (g) => (g.pr.state = 'closed'),
-    'risky file added': (g) => g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x' }),
-    'checks started failing': (g) => (g.ci = 'failure'),
-    'owner said revise': (g) => g.decisions.push(decisionRun()),
-    'owner is deciding': (g) => g.decisions.push(decisionRun({ status: 'in_progress', conclusion: null })),
-    'newer review said revise': (g) => g.reviews.push({ ...g.reviews[0], run_number: 2, conclusion: 'failure' }),
-  };
+// Everything a merge depends on. Each one must stop the merge when it changes at the last moment.
+const changes = {
+  'linked to another story': (g) => { g.pr.body = 'Closes #9'; },
+  'no story linked': (g) => { g.pr.body = ''; },
+  'story text edited': (g) => { g.stories[3].body += '\n- One more'; },
+  'new commit': (g) => { g.pr.head.sha = 'c'.repeat(40); },
+  'turned into a draft': (g) => { g.pr.draft = true; },
+  'pull request closed': (g) => { g.pr.state = 'closed'; },
+  'other target branch': (g) => { g.pr.base.ref = 'other'; },
+  'risky file added': (g) => { g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x' }); },
+  'harmless file changed': (g) => { g.files[0].patch = '+y'; },
+  'checks started failing': (g) => { g.ci = 'failure'; },
+  'owner said revise': (g) => { g.decisions.push(decisionRun()); },
+  'owner is deciding': (g) => { g.decisions.push(decisionRun({ status: 'in_progress', conclusion: null })); },
+  'newer review said revise': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 2, conclusion: 'failure' }); },
+};
+
+// Applies every change at the moment that when(look, path) names, and expects no merge.
+async function expectNoMerge(when) {
   await Promise.all(
     Object.entries(changes).map(async ([name, apply]) => {
-      const { merge } = await runPolicy({ change: (g, look) => look === 2 && apply(g) });
+      let changed = false;
+      const during = (g, look, path) => {
+        if (changed || !when(look, path)) return;
+        changed = true;
+        apply(g);
+      };
+      const { merge } = await runPolicy({ during });
+      assert.ok(changed, `${name}: the change was never made`);
       assert.equal(merge, undefined, name);
     }),
   );
-});
+}
 
-test('a change while the last look is still reading stops the merge', async () => {
-  const changes = {
-    'linked to another story': (g) => (g.pr.body = 'Closes #9'),
-    'no story linked': (g) => (g.pr.body = ''),
-    'new commit': (g) => (g.pr.head.sha = 'c'.repeat(40)),
-    'turned into a draft': (g) => (g.pr.draft = true),
-    'pull request closed': (g) => (g.pr.state = 'closed'),
-    'other target branch': (g) => (g.pr.base.ref = 'other'),
-  };
-  // The pull request was already read in this look. The story it named is being read now.
-  const cases = Object.entries(changes).map(([name, apply]) => [name, (g, look, path) => look === 2 && path === '/issues/3' && apply(g)]);
-  cases.push(['story text edited after it was read', (g, look, path) => look === 3 && path === '/pulls/7' && (g.stories[3].body += '\n- One more')]);
-  await Promise.all(
-    cases.map(async ([name, edit]) => {
-      let hit = false;
-      const { merge } = await runPolicy({ during: (...args) => { if (edit(...args)) hit = true; } });
-      assert.equal(merge, undefined, name);
-      if (name !== 'no story linked') assert.ok(hit, `${name}: the change was never made`);
-    }),
-  );
+test('a change after the first look stops the merge', () => expectNoMerge((look, path) => look === 2 && path === '/pulls/7'));
+
+test('a change while the second look is reading stops the merge', () => expectNoMerge((look, path) => look === 2 && path === '/issues/3'));
+
+test('a change after the second look has read everything stops the merge', () => expectNoMerge((look, path) => look === 3 && path === '/pulls/7'));
+
+test('a decision about another pull request does not stop the merge', async () => {
+  const other = decisionRun({ display_title: decisionRun().display_title.replace('number=7', 'number=8') });
+  const { merge } = await runPolicy({ change: (g, look) => look === 3 && g.decisions.push(other) });
+  assert.ok(merge);
 });
 
 test('starts one review for an eligible change, tied to its commit and story', async () => {
