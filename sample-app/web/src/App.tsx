@@ -25,6 +25,8 @@ export function App() {
   // "Try again" disappears while loading, so give the focus to what replaces it. Never on the first load.
   const focusAfterRetry = attempt > 0 ? takeFocus : undefined;
 
+  const inOrder = [...(gates ?? [])].sort((a, b) => String(a.position).localeCompare(String(b.position)));
+
   return (
     <main>
       <h1>Four approval gates</h1>
@@ -44,7 +46,7 @@ export function App() {
         </p>
       )}
       <ol>
-        {gates?.map((gate) => (
+        {inOrder.map((gate) => (
           <li key={gate.position}>
             <strong>{gate.name}</strong>
             <span>{gate.question}</span>

@@ -18,6 +18,13 @@ test('shows the gates from the API and how many there are', async () => {
   expect(document.activeElement).toBe(document.body);
 });
 
+test('shows the gates in the order of their number', async () => {
+  respondWith(() => Response.json([gate(3), gate(1), gate(2)]));
+  render(<App />);
+  expect(await screen.findByText('3 gates')).toBeTruthy();
+  expect(screen.getAllByRole('listitem').map((item) => item.querySelector('strong')?.textContent)).toEqual(['Gate 1', 'Gate 2', 'Gate 3']);
+});
+
 test('uses the singular for one gate', async () => {
   respondWith(() => Response.json([gate(1)]));
   render(<App />);
