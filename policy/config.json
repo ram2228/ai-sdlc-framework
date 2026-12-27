@@ -3,6 +3,13 @@
   "maxFixAttempts": 3,
   "decisionWorkflow": "owner-decision.yml",
   "ciWorkflow": "ci.yml",
+  "requiredChecks": [
+    "Policy tests",
+    "API lint, unit and integration tests",
+    "Web lint, unit tests and build",
+    "Docker build and end-to-end tests",
+    "Secret and dependency scan"
+  ],
   "workWorkflow": "claude-work.yml",
   "reviewWorkflow": "claude-review.yml",
   "automaticReview": "shadow",
