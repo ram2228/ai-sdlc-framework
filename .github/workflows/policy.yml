@@ -1,5 +1,6 @@
 name: Policy
-# Runs after CI or a decision finishes. Only the default branch is checked out, and no pull request code runs.
+# Runs after CI or a decision finishes. GitHub does not fire workflow_run for runs that a workflow's own
+# token started, so those runs start this one themselves, with their own run number in "after". Only the default branch is checked out, and no pull request code runs.
 on:
   workflow_run:
     workflows: [CI, Owner decision, Claude review]
@@ -8,6 +9,8 @@ on:
     inputs:
       number:
         description: Pull request to check again (empty = start the next approved story)
+      after:
+        description: Run to wait for first (set by other workflows)
 permissions:
   contents: write
   pull-requests: write
@@ -18,7 +21,7 @@ jobs:
   evaluate:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.event.repository.default_branch }}", persist-credentials: false }

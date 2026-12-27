@@ -18,7 +18,7 @@ const stories = {
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
-async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false } = {}) {
+async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false, after } = {}) {
   const github = {
     pr: {
       number: 7, state: 'open', draft: false, body: 'Closes #3', labels: [], base: { ref: 'main', sha: 'b'.repeat(40) },
@@ -53,9 +53,10 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       if (path === '/pulls/7') return send(github.pr);
       if (path === '/pulls/7/files') return send(github.files);
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
+      if (path === '/actions/runs/55') return send({ status: github.waits-- > 0 ? 'in_progress' : 'completed' });
       if (path.includes('owner-decision.yml')) return runs(github.decisions);
       if (path.includes('claude-review.yml')) return runs(github.reviews);
-      if (path.includes('/ci.yml/')) return runs([{ run_number: 1, status: 'completed', conclusion: github.ci }]);
+      if (path.includes('/ci.yml/')) return runs(github.ciRuns ?? [{ run_number: 1, status: 'completed', conclusion: github.ci }]);
       if (path === '/issues') return send(github.backlog ?? []);
       if (path.startsWith('/issues/') && !path.endsWith('/comments')) return send(github.stories[path.split('/')[2]]);
       return send(path.includes('/runs') ? { workflow_runs: [] } : []);
@@ -67,8 +68,8 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
     cpSync(fileURLToPath(new URL('.', import.meta.url)), dir, { recursive: true });
     const config = JSON.parse(readFileSync(join(dir, 'config.json')));
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config, automaticReview: mode }));
-    writeFileSync(join(dir, 'event.json'), JSON.stringify({ inputs: { number: '7' } }));
-    const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json') };
+    writeFileSync(join(dir, 'event.json'), JSON.stringify({ inputs: { number: '7', after } }));
+    const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json'), POLL_MS: '1' };
     await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), 'event'], { env }, (e, out, err) => { error = e && err; return e && !mayFail ? fail(new Error(err)) : done(); }));
   } finally {
     server.close();
@@ -124,6 +125,34 @@ test('no other story starts, and the run fails, when the finished story cannot b
     assert.ok(error, name);
     assert.deepEqual(startedStories(writes), [], name);
   }
+});
+
+test('a run that GitHub held back is neither a failure nor a success', async () => {
+  const held = { run_number: 2, status: 'completed', conclusion: 'action_required' };
+  const cases = {
+    'real run passed': [{ run_number: 1, status: 'completed', conclusion: 'success' }, true, 0],
+    'real run still going': [{ run_number: 1, status: 'in_progress', conclusion: null }, false, 0],
+    'no real run': [null, false, 0],
+    'real run failed': [{ run_number: 1, status: 'completed', conclusion: 'failure' }, false, 1],
+  };
+  for (const [name, [real, merged, fixes]] of Object.entries(cases)) {
+    const { writes, merge } = await runPolicy({ change: (g) => { g.ciRuns = [held, real].filter(Boolean); } });
+    assert.equal(Boolean(merge), merged, name);
+    assert.equal(writes.filter((w) => w.body?.inputs?.mode === 'fix').length, fixes, name);
+  }
+});
+
+test('waits for the run that asked before judging', async () => {
+  // The checks count as finished only when run 55 has been seen as completed.
+  const slow = (waits) => ({ after: '55', during: (g, look, path) => {
+    if (look === 0 && path === '') g.waits = waits;
+    g.ciRuns = [{ run_number: 1, status: g.waits < 0 ? 'completed' : 'in_progress', conclusion: g.waits < 0 ? 'success' : null }];
+  } });
+  assert.ok((await runPolicy(slow(3))).merge);
+  const stuck = await runPolicy({ ...slow(1000), mayFail: true });
+  assert.ok(stuck.error);
+  assert.equal(stuck.merge, undefined);
+  assert.ok((await runPolicy({ after: '1; rm', mayFail: true })).error);
 });
 
 test('nothing is closed without a merge', async () => {

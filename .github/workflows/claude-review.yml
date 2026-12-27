@@ -95,3 +95,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REVIEW_FILE: ${{ runner.temp }}/out/review.json
+
+  report:
+    name: Tell the policy
+    needs: [review, validate]
+    if: ${{ always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run policy.yml -f number="$NUMBER" -f after="$GITHUB_RUN_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}

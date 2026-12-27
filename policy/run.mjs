@@ -64,7 +64,9 @@ async function loadAutomatic(branch, pr) {
 
 async function ciState(sha) {
   const { workflow_runs: runs } = await gh('GET', `/actions/workflows/${config.ciWorkflow}/runs?head_sha=${sha}&per_page=20`);
-  const newest = runs.sort((a, b) => b.run_number - a.run_number)[0];
+  // GitHub holds back the run it starts itself for a pull request opened by a workflow ("action_required").
+  // No check ran in it, so it says nothing about the code.
+  const newest = runs.filter((r) => r.conclusion !== 'action_required').sort((a, b) => b.run_number - a.run_number)[0];
   if (!newest || newest.status !== 'completed') return 'pending';
   return newest.conclusion === 'success' ? 'success' : 'failure';
 }
@@ -270,9 +272,20 @@ async function checkAutomaticReview() {
   if (problems.length) throw new Error(problems.join(' '));
 }
 
+// The run that asked for this check is still finishing its last job. Its result counts only once it is complete.
+async function waitForRun(id) {
+  if (!/^\d+$/.test(id)) throw new Error('The run to wait for must be a number.');
+  for (let i = 0; i < 60; i++) {
+    if ((await gh('GET', `/actions/runs/${id}`)).status === 'completed') return;
+    await new Promise((done) => setTimeout(done, Number(process.env.POLL_MS ?? 5000)));
+  }
+  throw new Error(`Run ${id} did not finish in time.`);
+}
+
 async function onEvent() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   const branch = await defaultBranch();
+  if (event.inputs?.after) await waitForRun(event.inputs.after);
   if (event.inputs?.number) return evaluatePr(Number(event.inputs.number), branch);
   const run = event.workflow_run;
   if (!run) return startNextStory(branch);
