@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       verdict:
-        description: Your decision on everything ticked below
+        description: Decision on everything ticked
         type: choice
         options: [approve, revise]
       review:
-        description: The independent review gave this result (needs the link below)
+        description: Independent review result
         type: boolean
       security:
         description: Security and data gate
@@ -21,19 +21,17 @@ on:
         description: Production gate
         type: boolean
       scope:
-        description: Scope gate (tick this one alone)
+        description: Scope gate (tick alone)
         type: boolean
       number:
-        description: Pull request number (for scope, the milestone number)
+        description: PR (or milestone) number
         required: true
       sha:
-        description: Full commit from the pull request comment (- for scope)
+        description: Full commit (- for scope)
         default: "-"
         required: true
       review_link:
-        description: Link to the independent review (needed if you ticked it)
-      note:
-        description: Reason
+        description: Link to the review
 permissions:
   contents: read
   actions: read
@@ -53,5 +51,4 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           NUMBER: ${{ inputs.number }}
           SHA: ${{ inputs.sha }}
-          NOTE: ${{ inputs.note }}
           REVIEW_LINK: ${{ inputs.review_link }}

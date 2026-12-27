@@ -83,6 +83,18 @@ test('active mode merges exactly the reviewed commit', async () => {
   assert.deepEqual((await runPolicy()).merge.body, { sha: SHA, merge_method: 'squash' });
 });
 
+test('after a merge the story is closed', async () => {
+  const { writes } = await runPolicy();
+  const calls = writes.map((w) => w.call);
+  assert.deepEqual(writes.find((w) => w.call === 'PATCH /issues/3')?.body, { state: 'closed', state_reason: 'completed' });
+  assert.ok(calls.indexOf('PATCH /issues/3') > calls.indexOf('PUT /pulls/7/merge'));
+});
+
+test('nothing is closed without a merge', async () => {
+  const { writes } = await runPolicy({ mode: 'shadow' });
+  assert.equal(writes.some((w) => w.call.startsWith('PATCH')), false);
+});
+
 test('trial and off mode never merge on an automatic review', async () => {
   for (const mode of ['shadow', 'off']) assert.equal((await runPolicy({ mode })).merge, undefined, mode);
 });
