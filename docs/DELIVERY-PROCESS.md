@@ -11,6 +11,7 @@ Automation does the routine work. A named person decides at four gates.
 | Write code and tests | Claude, automatically | A patch, published as a pull request |
 | Run checks | GitHub Actions | Lint, unit, integration, end-to-end, secret and dependency scans, Docker build |
 | Fix failures | Claude, at most 3 attempts per pull request | New commit, or the `needs-human` label |
+| First-pass review of low-risk changes | A separate Claude job | Posted on the pull request. On trial, so it does not count yet |
 | Independent review | ChatGPT, a different model from the author | Approve or revise, for one exact commit |
 | **Gate 2: architecture** | **Owner** | Design decision approved |
 | **Gate 3: security and data** | **Owner** | Needed for every high or critical change |

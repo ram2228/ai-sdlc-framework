@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { changesArchitecture, classify, classifyFile, evaluate, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
+import {
+  acceptanceCriteria,
+  canReviewAutomatically,
+  changesArchitecture,
+  checkReview,
+  classify,
+  classifyFile,
+  evaluate,
+  isReviewLink,
+  nextFixStep,
+  parseAutomaticReview,
+  parseDecisions,
+  pickNextStory,
+  protectedPaths,
+  storyFingerprint,
+} from './lib.mjs';
 
 const OWNER = 1;
 const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
@@ -166,10 +181,10 @@ test('Claude cannot publish a change to any control file', () => {
 });
 
 test('privileged workflows run only from the default branch', () => {
-  for (const name of ['owner-decision', 'policy', 'claude-work']) {
+  for (const name of ['owner-decision', 'policy', 'claude-work', 'claude-review']) {
     const text = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
     const jobs = text.slice(text.indexOf('\njobs:')).match(/^  [a-z-]+:$/gm);
-    const guards = text.match(/^    if: github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)$/gm) ?? [];
+    const guards = text.match(/^    if: .*github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)( \}\})?$/gm) ?? [];
     assert.equal(guards.length, jobs.length, name);
     assert.doesNotMatch(text, /pull_request_target/);
   }
@@ -210,6 +225,121 @@ test('the newest verdict wins, and any revise blocks', () => {
 test('a decision for another pull request does not count', () => {
   const decisions = [decision('independent-review', 'approve', 1, SHA, 8)];
   assert.equal(evaluate({ number: 7, sha: SHA, files: [file('a/App.tsx')], decisions }).allowed, false);
+});
+
+const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', ...over });
+
+test('automatic review is only for readable, low-risk changes', () => {
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/styles.css', 'README.md', 'api/src/main/java/x/Gate.java']) {
+    assert.equal(canReviewAutomatically([changed(path)]), true, path);
+  }
+  const never = [
+    '.github/workflows/ci.yml', 'action.yml', 'policy/lib.mjs', 'CLAUDE.md', 'web/package.json', 'web/package-lock.json', 'api/pom.xml',
+    'pyproject.toml', 'requirements-dev.txt', 'yarn.lock', 'composer.json', 'go.mod', 'web/Dockerfile', 'compose.yaml', 'docker-compose.yml',
+    'infra/main.ts', 'main.tf', 'deploy/run.ts', 'scripts/backup.sh', 'db/migration/V2.sql', 'src/db/schema.ts', 'db/seeds/users.ts',
+    'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
+    'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
+  ];
+  for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
+});
+
+test('one excluded file excludes the whole pull request', () => {
+  assert.equal(canReviewAutomatically([changed('web/src/App.tsx'), changed('web/vite.config.ts')]), false);
+});
+
+test('binary, renamed-only, empty and test-removing changes are excluded', () => {
+  assert.equal(canReviewAutomatically([changed('web/logo.png', { patch: undefined })]), false);
+  assert.equal(canReviewAutomatically([]), false);
+  assert.equal(canReviewAutomatically([changed('src/a.ts', { previous_filename: 'infra/a.ts' })]), false);
+  assert.equal(canReviewAutomatically([changed('src/App.test.tsx', { status: 'removed' })]), false);
+});
+
+const REVIEW = { commit: SHA, verdict: 'approve', criteria: ['C1', 'C2'].map((id) => ({ id, met: true, evidence: 'App.tsx' })), blocking: [], notes: [] };
+const IDS = ['C1', 'C2'];
+const answer = (id, over = {}) => ({ id, met: true, evidence: 'x', ...over });
+const check = (over = {}, ids = IDS) => checkReview(JSON.stringify({ ...REVIEW, ...over }), SHA, ids);
+
+test('a complete approval for this commit is valid', () => {
+  assert.deepEqual(check(), []);
+  assert.deepEqual(checkReview(`\`\`\`json\n${JSON.stringify(REVIEW)}\n\`\`\``, SHA, IDS), []);
+});
+
+test('anything else in a review counts as revise', () => {
+  const bad = [
+    { verdict: 'revise' }, { verdict: 'APPROVE' }, { commit: SHA.slice(0, 7) }, { commit: 'f'.repeat(40) }, { criteria: [] },
+    { criteria: [answer('C1'), answer('C2', { met: false })] }, { criteria: [answer('C1'), answer('C2', { met: 'true' })] },
+    { criteria: [answer('C1'), answer('C2', { evidence: ' ' })] }, { criteria: [answer('C1'), null] }, { blocking: [{ file: 'a', problem: 'b' }] },
+    { blocking: null }, { notes: undefined }, { extra: 1 },
+  ];
+  for (const over of bad) assert.notDeepEqual(check(over), [], JSON.stringify(over));
+  for (const text of ['', 'approve', '{}', 'null', `Looks good.\n${JSON.stringify(REVIEW)}`, JSON.stringify(REVIEW).slice(0, -5)]) {
+    assert.notDeepEqual(checkReview(text, SHA, IDS), [], text);
+  }
+});
+
+test('an approval must answer every criterion once, and no others', () => {
+  assert.deepEqual(check({ criteria: [answer('C2'), answer('C1')] }), []);
+  assert.deepEqual(check({ criteria: [answer('C1')] }), ['Not checked: C2.']);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C2')] }), []);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C3')] }), []);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), { met: true, evidence: 'x' }] }), []);
+  assert.notDeepEqual(check({ criteria: [] }, []), [], 'a story without criteria');
+  const ten = Array.from({ length: 10 }, (_, i) => `C${i + 1}`);
+  for (const left of ten) assert.deepEqual(check({ criteria: ten.filter((id) => id !== left).map((id) => answer(id)) }, ten), [`Not checked: ${left}.`]);
+});
+
+test('finds every criterion in a story', () => {
+  const body = '### Who\r\nMe\r\n\r\n### Acceptance criteria\r\n- One\r\n* Two\r\n  with more\r\n\r\n1. Three\r\n- [ ] Four\r\nFive\r\n\r\n### Not included\r\n- Six';
+  assert.deepEqual(acceptanceCriteria(body).map((c) => `${c.id} ${c.text}`), ['C1 One', 'C2 Two with more', 'C3 Three', 'C4 Four', 'C5 Five']);
+  assert.deepEqual(acceptanceCriteria('No heading'), []);
+  assert.deepEqual(acceptanceCriteria(null), []);
+});
+
+const reviewCtx = { defaultBranch: 'main', reviewWorkflow: 'claude-review.yml' };
+const STORY = storyFingerprint({ number: 3, title: 'T', body: 'B' });
+const reviewRun = (over = {}) => ({
+  display_title: `claude review number=7 sha=${SHA} story=${STORY}`, path: '.github/workflows/claude-review.yml', event: 'workflow_dispatch',
+  head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 1, ...over,
+});
+
+test('an automatic review counts only from its own workflow on the default branch', () => {
+  assert.equal(parseAutomaticReview(reviewRun(), reviewCtx).verdict, 'approve');
+  for (const conclusion of ['failure', 'cancelled', 'timed_out', 'skipped']) {
+    assert.equal(parseAutomaticReview(reviewRun({ conclusion }), reviewCtx).verdict, 'revise', conclusion);
+  }
+  assert.equal(parseAutomaticReview(reviewRun({ status: 'in_progress', conclusion: null }), reviewCtx).verdict, 'pending');
+  for (const over of [{ path: '.github/workflows/evil.yml' }, { head_branch: 'claude/x' }, { event: 'push' }, { display_title: `claude review number=7 sha=${SHA.slice(0, 7)} story=${STORY}` }, { display_title: `claude review number=7 sha=${SHA}` }]) {
+    assert.equal(parseAutomaticReview(reviewRun(over), reviewCtx), null, JSON.stringify(over));
+  }
+});
+
+test('an automatic approval counts in active mode only, and never for risky changes', () => {
+  const approve = [{ number: 7, sha: SHA, story: STORY, verdict: 'approve', runNumber: 1 }];
+  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
+    evaluate({ number: 7, sha, files, decisions, automatic: { mode, reviews, story } }).allowed;
+  const app = [changed('web/src/App.tsx')];
+  assert.equal(allowed('active', app), true);
+  assert.equal(allowed('shadow', app), false);
+  assert.equal(allowed('off', app), false);
+  assert.equal(allowed('active', [changed('src/LoginPage.tsx')]), false);
+  assert.equal(allowed('active', [changed('web/vite.config.ts')]), false);
+  assert.equal(allowed('active', app, approve, [], 'f'.repeat(40)), false, 'new commit');
+  assert.equal(allowed('active', app, [...approve, { ...approve[0], verdict: 'revise', runNumber: 2 }]), false, 'newer revise');
+  assert.equal(allowed('active', app, approve, [decision('independent-review', 'revise')]), false, 'owner said revise');
+  assert.equal(allowed('active', app, approve, [decision('independent-review', 'pending')]), false, 'owner is deciding');
+  for (const edited of [{ number: 3, title: 'T', body: 'B ' }, { number: 3, title: 't', body: 'B' }, { number: 4, title: 'T', body: 'B' }]) {
+    assert.equal(allowed('active', app, approve, [], SHA, storyFingerprint(edited)), false, 'story edited after the review');
+  }
+  assert.equal(allowed('active', app, approve, [], SHA, null), false, 'no trusted story');
+});
+
+test('the automatic reviewer has no tools and cannot write', () => {
+  const text = readFileSync(new URL('../.github/workflows/claude-review.yml', import.meta.url), 'utf8');
+  const [, reviewer, rest] = text.match(/\n  review:([\s\S]*?)\n  validate:([\s\S]*)/);
+  assert.match(reviewer, /--restricted --tools "" --strict-mcp-config/);
+  assert.match(reviewer, /environment: claude/);
+  assert.doesNotMatch(reviewer, /: write/);
+  assert.doesNotMatch(rest, /CLAUDE_CODE_OAUTH_TOKEN/);
 });
 
 test('fix attempts are limited', () => {

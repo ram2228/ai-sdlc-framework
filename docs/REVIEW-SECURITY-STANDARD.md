@@ -25,12 +25,29 @@ The reviewer reads the actual diff and check results, not only the author's summ
 
 The answer is **approve** or **revise**, for one exact commit.
 
+## Automatic first-pass review
+A second Claude job reviews low-risk changes. It has no tools, starts fresh, and sees only the story, the rules from `main` and the complete change. A job without AI then checks its answer.
+
+**It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
+
+- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, and removed tests. One such file excludes the whole pull request.
+- It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
+- The checks must still pass, and the owner can still say revise.
+
+**Trial (now):** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count. To end the trial:
+1. The automatic and the independent review judge the same 10 eligible pull requests in a row.
+2. Every disagreement is written down. If the automatic review misses a real blocking problem, fix the cause and start again from zero.
+3. The owner approves the change from `shadow` to `active`, through the normal gates.
+
+**After the trial:** ChatGPT checks the automatically merged changes in batches. If it finds a blocking problem, go back to `shadow`.
+
 ## Who can do what
 
 | | Read code | Change code | Merge | Decide at a gate |
 |---|---|---|---|---|
 | Claude job | Yes | Only as a patch. It cannot run commands | No | No |
 | Format job (no AI, no secrets) | Yes | Formats the patch | No | No |
+| Automatic reviewer (AI, no tools) | Only the change it is given | No | No | No, a first-pass verdict on low-risk changes |
 | Publish job (no AI) | Yes | Opens the pull request | No | No |
 | Policy workflow (no AI) | Yes | No | Yes, when the rules pass | No |
 | Independent reviewer | Yes | No | No | No, advises |
@@ -49,13 +66,14 @@ The answer is **approve** or **revise**, for one exact commit.
 | Project code steals Claude's token | No project code runs in the job that holds it. Claude has no command line there and can only open project files. The patch is searched for the token before it is saved |
 | Endless fix attempts | Limit of 3, then a person |
 | A tampered build tool | Actions are pinned to a commit, and the secret scanner to a checksum |
+| A change tries to talk the reviewer into approving | It is marked as data, the reviewer has no tools, and the answer must pass a strict check. Risky files never qualify |
 | A leaked secret | Secret scan on every change. No production secrets exist in this repository |
 
 ## Known limits
 - **Owner's login on a shared computer.** A local Claude session that can use the owner's saved GitHub login could start a decision. GitHub cannot tell the difference. `CLAUDE.md` forbids it, but that is a rule and not a lock. To close the gap, give local sessions a separate limited login.
 - **A person with write access** could push a branch with their own workflow. The environment protects Claude's token, but such a workflow could still set a false status. Today only the owner has write access. Review this before adding anyone.
 - **Claude's subscription token** is still present in the job that runs Claude Code, so a flaw in Claude Code itself could expose it. Use trusted stories and synthetic data only.
-- **The time between the last check and the merge** is very short but not zero. A decision started in that moment may come too late. Revert the pull request if that happens.
+- **The time between the last check and the merge** is very short but not zero. Before merging, the policy reads everything twice more and stops if any input has changed, but GitHub offers no way to lock all of it during the merge call. GitHub itself refuses a different commit. Any other change in that moment may come too late. Revert the pull request if that happens.
 - **Private repositories on GitHub Free** cannot enforce branch rules. There, the policy workflow still controls automatic merges, but someone with write access could merge by hand.
 - **An administrator** can change any of this.
 

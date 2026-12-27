@@ -1,6 +1,19 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
 import { readFileSync } from 'node:fs';
-import { evaluate, isManifest, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
+import {
+  acceptanceCriteria,
+  canReviewAutomatically,
+  checkReview,
+  evaluate,
+  isManifest,
+  isReviewLink,
+  nextFixStep,
+  parseAutomaticReview,
+  parseDecisions,
+  pickNextStory,
+  protectedPaths,
+  storyFingerprint,
+} from './lib.mjs';
 
 const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_API_URL: api = 'https://api.github.com' } = process.env;
@@ -38,6 +51,15 @@ const dispatch = (workflow, ref, inputs) => gh('POST', `/actions/workflows/${wor
 async function loadDecisions(branch) {
   const runs = await list(`/actions/workflows/${config.decisionWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   return runs.flatMap((r) => parseDecisions(r, { ownerId: config.ownerId, defaultBranch: branch }));
+}
+
+async function loadAutomatic(branch, pr) {
+  if (config.automaticReview === 'off') return { mode: 'off', reviews: [] };
+  const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
+  const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
+  // Without a trusted story there is nothing to review against.
+  const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
+  return { mode: config.automaticReview, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function ciState(sha) {
@@ -107,13 +129,19 @@ async function askOwner(pr, { risk, missing, rejected }, ci) {
   );
 }
 
-async function evaluatePr(number, branch) {
+// Loads everything fresh from GitHub, judges it and posts the status. Returns null if there is nothing to judge.
+async function assess(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
-  if (pr.state !== 'open' || pr.base.ref !== branch) return;
+  if (pr.state !== 'open' || pr.base.ref !== branch) return null;
   const sha = pr.head.sha;
-  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha)]);
-  const result = evaluate({ number, sha, files, decisions });
-  const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
+  const [files, decisions, ci, automatic] = await Promise.all([
+    list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)),
+    loadDecisions(branch),
+    ciState(sha),
+    loadAutomatic(branch, pr),
+  ]);
+  const result = evaluate({ number, sha, files, decisions, automatic });
+  const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ') || 'a decision that is being recorded';
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
   await gh('POST', `/statuses/${sha}`, {
     state: result.allowed ? 'success' : result.rejected.length ? 'failure' : 'pending',
@@ -121,16 +149,40 @@ async function evaluatePr(number, branch) {
     description: description.slice(0, 140),
   });
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
+  const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
+  const about = (item) => item.number === number;
+  // Every input of this judgement, to compare it with another reading.
+  const inputs = JSON.stringify([
+    sha, pr.body, pr.draft, pr.base.ref, pr.base.sha, pr.head.ref, files, ci,
+    decisions.filter(about), automatic.mode, automatic.story, automatic.reviews.filter(about),
+  ]);
+  return { pr, sha, result, ci, automatic, inputs, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
+}
 
+async function evaluatePr(number, branch) {
+  const first = await assess(number, branch);
+  if (!first) return;
+  const { pr, sha, result, ci, automatic } = first;
+  const sameRepo = pr.head.repo?.full_name === repo;
+  if (automatic.mode !== 'off' && automatic.story && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
+    await dispatch(config.reviewWorkflow, branch, { number: String(number), sha, story: automatic.story });
+    // In active mode, wait for the automatic review before asking the owner for anything.
+    if (automatic.mode === 'active') return;
+  }
+  if (automatic.mode === 'active' && result.automaticVerdict === 'pending') return;
   await askOwner(pr, result, ci);
 
-  const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
+  const byClaude = sameRepo && pr.head.ref.startsWith('claude/');
   if (byClaude && (ci === 'failure' || result.rejected.length)) {
     return requestFix(pr, ci === 'failure' ? 'checks failed' : 'review said revise', branch);
   }
-  if (!byClaude || pr.draft || ci !== 'success' || !result.allowed) return;
-  // Look again just before merging, in case the owner started a new decision meanwhile.
-  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch) }).allowed) return;
+  if (!first.mayMerge) return;
+  // One reading takes many calls, so something may change halfway through it. Read everything
+  // twice more, and merge only if every input is still the same as in the first reading.
+  for (let i = 0; i < 2; i++) {
+    const again = await assess(number, branch);
+    if (!again?.mayMerge || again.inputs !== first.inputs) return console.log(`#${number} changed. Not merged.`);
+  }
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
@@ -171,6 +223,49 @@ function checkPaths() {
   if (blocked.length) throw new Error(`Claude may not change the controls. A person must change: ${blocked.join(', ')}`);
 }
 
+// The story a pull request closes. Only a story written by the owner is trusted.
+async function loadStory(pr) {
+  const number = /^closes #(\d+)/im.exec(pr.body ?? '')?.[1];
+  if (!number) throw new Error('The pull request does not say which story it closes.');
+  const story = await gh('GET', `/issues/${number}`);
+  if (story.pull_request || story.user.id !== config.ownerId) throw new Error(`#${number} is not a story written by the owner.`);
+  return { ...story, criteria: acceptanceCriteria(story.body), fingerprint: storyFingerprint(story) };
+}
+
+// Prints the story for the reviewer, with a number on every criterion.
+async function printStory() {
+  const story = await loadStory(await gh('GET', `/pulls/${process.env.NUMBER}`));
+  if (story.fingerprint !== process.env.STORY) throw new Error('The story has changed since this review was started.');
+  if (!story.criteria.length) throw new Error('The story has no acceptance criteria.');
+  const criteria = story.criteria.map((c) => `${c.id}: ${c.text}`).join('\n');
+  console.log(`# Story\n\n${story.title}\n\n${story.body}\n\n# Criteria to answer, each exactly once\n\n${criteria}`);
+}
+
+// Runs in the review workflow, in a job without AI. It fails unless the review is a valid approval.
+async function checkAutomaticReview() {
+  const { NUMBER, SHA: sha, REVIEW_FILE } = process.env;
+  let text = '';
+  try {
+    text = readFileSync(REVIEW_FILE, 'utf8');
+  } catch {
+    // An absent review is handled below as invalid.
+  }
+  const pr = await gh('GET', `/pulls/${NUMBER}`);
+  const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
+  const story = await loadStory(pr);
+  const problems = checkReview(text, sha, story.criteria.map((c) => c.id));
+  if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');
+  if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
+  if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
+  const shadow = config.automaticReview !== 'active';
+  const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
+  await comment(
+    NUMBER,
+    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${problems.length ? 'revise' : 'approve'} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
+  );
+  if (problems.length) throw new Error(problems.join(' '));
+}
+
 async function onEvent() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   const branch = await defaultBranch();
@@ -180,9 +275,11 @@ async function onEvent() {
   const [decision] = parseDecisions(run, { ownerId: config.ownerId, defaultBranch: branch });
   if (decision?.kind === 'scope') return startNextStory(branch);
   if (decision) return evaluatePr(decision.number, branch);
+  const review = parseAutomaticReview(run, { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow });
+  if (review) return evaluatePr(review.number, branch);
   const pulls = (await list('/pulls?state=open')).filter((p) => p.head.sha === run.head_sha);
   for (const pr of pulls) await evaluatePr(pr.number, branch);
 }
 
-const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, event: onEvent };
+const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, 'check-review': checkAutomaticReview, story: printStory, event: onEvent };
 await commands[process.argv[2]]();

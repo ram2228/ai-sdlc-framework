@@ -1,4 +1,5 @@
 // Pure decision logic: no network access, so every rule here is unit tested.
+import { createHash } from 'node:crypto';
 
 export const RISKS = ['routine', 'normal', 'high', 'critical'];
 
@@ -142,16 +143,99 @@ export function requiredDecisions(files) {
   return needed;
 }
 
-export function evaluate({ number, sha, files, decisions }) {
+// Files the automatic reviewer may never clear, even at a low risk level: it cannot read them
+// properly, or they decide how code is built, checked or run.
+const NOT_AUTOMATIC = [
+  /(^|\/)(dist|build|vendor|generated|node_modules|infra|deploy|deployment|terraform|k8s|helm|backups?|seeds?|seeders?)\//i,
+  /\.(min\.\w+|lock|lockfile|map|snap|tf|tfvars|sh|bash|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|properties|gradle|kts)$/i,
+  /(^|\/)(composer\.json|go\.(mod|sum)|Gemfile|Makefile|Procfile|tsconfig[^/]*\.json|[^/]*\.config\.\w+|\.[^/]+)$/i,
+  /(crypt|cipher|hash|seed|schema)/i,
+];
+const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
+
+export function canReviewAutomatically(files) {
+  if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
+  return files.every((file) => {
+    const paths = [file.filename, file.previous_filename].filter(Boolean);
+    // No patch text means the file is binary, too large, or only renamed.
+    if (!file.patch || paths.some((p) => NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
+    return !(file.status === 'removed' && isTest(file.filename));
+  });
+}
+
+const REVIEW_TITLE = /^claude review number=(\d+) sha=([0-9a-f]{40}) story=([0-9a-f]{64})$/;
+
+// Identifies the exact story text. Any edit to the title or body gives another value.
+export const storyFingerprint = ({ number, title, body }) =>
+  createHash('sha256').update(JSON.stringify([number, title, body ?? ''])).digest('hex');
+
+// The review workflow succeeds only for a valid "approve". Every other ending is not an approval.
+export function parseAutomaticReview(run, { defaultBranch, reviewWorkflow }) {
+  const match = REVIEW_TITLE.exec(run.display_title ?? '');
+  if (!match || run.event !== 'workflow_dispatch' || run.head_branch !== defaultBranch) return null;
+  if (run.path?.split('@')[0] !== `.github/workflows/${reviewWorkflow}`) return null;
+  const verdict = run.status !== 'completed' ? 'pending' : run.conclusion === 'success' ? 'approve' : 'revise';
+  return { number: Number(match[1]), sha: match[2], story: match[3], verdict, runNumber: run.run_number };
+}
+
+// Numbers the lines under "Acceptance criteria" in a story: C1, C2 and so on. Indented lines belong to the line above.
+export function acceptanceCriteria(body) {
+  const section = (body ?? '').replace(/\r/g, '').split(/^#{1,6} +/m).find((part) => /^acceptance criteria\s*\n/i.test(part));
+  if (!section) return [];
+  const items = [];
+  for (const line of section.split('\n').slice(1)) {
+    if (!line.trim()) continue;
+    const text = line.replace(/^\s*([-*+]|\d+[.)])\s+(\[[ x]\]\s+)?/i, '').trim();
+    if (/^\s{2,}/.test(line) && items.length) items[items.length - 1] += ` ${text}`;
+    else items.push(text);
+  }
+  return items.map((text, i) => ({ id: `C${i + 1}`, text }));
+}
+
+// Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.
+export function checkReview(text, sha, expected) {
+  let review;
+  try {
+    review = JSON.parse(text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, '$1'));
+  } catch {
+    return ['The review is not valid JSON.'];
+  }
+  const keys = ['blocking', 'commit', 'criteria', 'notes', 'verdict'];
+  if (!review || typeof review !== 'object' || Object.keys(review).sort().join() !== keys.join()) return ['The review has missing or extra fields.'];
+  const { blocking, commit, criteria, notes, verdict } = review;
+  if (![blocking, criteria, notes].every(Array.isArray)) return ['The review has a field of the wrong type.'];
+  const problems = [];
+  if (commit !== sha) problems.push('The review is for another commit.');
+  if (expected.length === 0) problems.push('The story has no acceptance criteria.');
+  const ids = criteria.map((c) => c?.id);
+  const skipped = expected.filter((id) => !ids.includes(id));
+  if (skipped.length) problems.push(`Not checked: ${skipped.join(', ')}.`);
+  if (new Set(ids).size !== ids.length) problems.push('A criterion is answered twice.');
+  if (ids.some((id) => !expected.includes(id))) problems.push('The review answers a criterion that is not in the story.');
+  if (!criteria.every((c) => c?.met === true && typeof c.evidence === 'string' && c.evidence.trim())) problems.push('An acceptance criterion is not met, or has no evidence.');
+  if (blocking.length) problems.push('The review lists blocking problems.');
+  if (verdict !== 'approve') problems.push('The verdict is not "approve".');
+  return problems;
+}
+
+// automatic = { mode, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
+export function evaluate({ number, sha, files, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
     PR_KINDS.map((kind) => [kind, latestVerdict(decisions, { kind, number, sha })?.verdict ?? null]),
   );
+  const eligible = canReviewAutomatically(files);
+  const automaticVerdict =
+    automatic.reviews.filter((r) => r.number === number && r.sha === sha && r.story === automatic.story).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
+  // The owner's recorded result always comes first. The automatic one only fills a gap.
+  if (automatic.mode === 'active' && eligible && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
+    verdicts['independent-review'] = 'approve';
+  }
   const missing = needed.filter((kind) => verdicts[kind] !== 'approve');
   const rejected = PR_KINDS.filter((kind) => verdicts[kind] === 'revise');
   const pending = PR_KINDS.some((kind) => verdicts[kind] === 'pending');
   const allowed = missing.length === 0 && rejected.length === 0 && !pending;
-  return { risk: classify(files), needed, missing, rejected, allowed };
+  return { risk: classify(files), needed, missing, rejected, allowed, eligible, automaticVerdict };
 }
 
 export function nextFixStep({ attempts, maxFixAttempts }) {
