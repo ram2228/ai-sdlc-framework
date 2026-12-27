@@ -10,7 +10,7 @@ Automation does the routine work. A named person decides at four gates.
 | **Gate 1: scope** | **Owner** | Milestone approved |
 | Write code and tests | Claude, automatically | A patch, published as a pull request |
 | Run checks | GitHub Actions | Lint, unit, integration, end-to-end, secret and dependency scans, Docker build |
-| Fix failures | Claude, at most 2 attempts per pull request | New commit, or the `needs-human` label |
+| Fix failures | Claude, at most 3 attempts per pull request | New commit, or the `needs-human` label |
 | Independent review | ChatGPT, a different model from the author | Approve or revise, for one exact commit |
 | **Gate 2: architecture** | **Owner** | Design decision approved |
 | **Gate 3: security and data** | **Owner** | Needed for every high or critical change |
@@ -28,11 +28,21 @@ Work is tracked with issues, labels and milestones. One story is in progress at 
 | Security and data | Who can see what, and what if it leaks? | For every high or critical pull request |
 | Production | Is it ready, and can we roll it back? | For every release |
 
-**To record a decision:** Actions → *Owner decision* → *Run workflow*. Choose the gate, enter the number and the commit, then run it.
+**To record a decision:** when checks pass, the pull request gets a comment that lists the decisions needed and the commit. Open the form linked there, tick what you are deciding, paste the commit and run it. One run can cover several decisions.
 
-The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch. A label or a comment saying "approved" does nothing. A new commit needs a new decision.
+The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch, for the full commit. A label or a comment saying "approved" does nothing, and a new commit needs a new decision. While a newer decision is still being recorded, the pull request cannot merge.
 
-What is enforced today: independent review, and the security and data gate, block a merge. Scope blocks a story from starting automatically. A "revise" on any gate blocks a merge. The architecture gate is requested by the reviewer, because no script can recognise every design decision. There is no release workflow yet, so nothing can be deployed to production.
+The independent review is done by someone other than the owner. The owner records its result with a link to the review, and it does not count without one. That is not the owner's own review.
+
+What is enforced today:
+- Independent review blocks every merge.
+- The security and data gate blocks high and critical changes.
+- The architecture gate blocks new libraries, containers and services. Other design changes depend on the reviewer noticing them.
+- "Revise" on any gate blocks a merge.
+- Automation starts a story only when its milestone's scope is approved.
+- There is no release workflow yet, so nothing can be deployed to production.
+
+**Only start *Owner decision*, *Policy* and *Claude work* from `main`.** GitHub also lets you pick another branch. These workflows refuse to run there, and decisions made there do not count.
 
 ## Definition of Ready
 - Says who needs it and why.
@@ -48,7 +58,7 @@ What is enforced today: independent review, and the security and data gate, bloc
 - Documentation matches the change.
 
 ## When automation stops
-It stops and asks for a person when 2 fix attempts have failed, a task needs a change to the controls, or a requirement is unclear with no safe default. Remove `needs-human` once it is resolved.
+It stops and asks for a person when 3 fix attempts have failed, a task needs a change to the controls, or a requirement is unclear with no safe default. Remove `needs-human` once it is resolved.
 
 ## Backup and rollback
 - Code: revert the pull request. It goes through the same checks.

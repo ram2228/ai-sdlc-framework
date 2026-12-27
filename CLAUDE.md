@@ -4,7 +4,7 @@ Read this before every task. The process is in `docs/DELIVERY-PROCESS.md`. Risk 
 
 ## What you may do
 - Change application code, tests and ordinary documentation for the one story or fix you were given.
-- Run the project's builds, linters and tests.
+- Run the project's builds, linters and tests, where you have a command line.
 
 ## What you must never do
 - Change `.github/`, `policy/`, this file, or the two standards documents. If the task needs that, stop and say so.
@@ -18,7 +18,7 @@ Read this before every task. The process is in `docs/DELIVERY-PROCESS.md`. Risk 
 1. Read the story's acceptance criteria. If one is unclear and there is no safe default, stop and explain what is unclear.
 2. Look for existing code that does something similar, and match it.
 3. Make the smallest change that meets the criteria, with tests that fail without it.
-4. Run the checks for what you touched:
+4. Run the checks if you can. In the automated job you cannot run commands: CI runs them, and failures come back to you as a new task. Say plainly that you have not run them.
    - API: `mvn verify` in `sample-app/api`
    - Web: `npm ci`, then `npm run lint`, `npm run coverage` and `npm run build` in `sample-app/web`
 5. Finish with a short summary: what changed, how you tested it, what you did not test, and any risk to personal data or security.

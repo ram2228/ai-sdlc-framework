@@ -2,4 +2,4 @@ version: 2
 updates:
   - { package-ecosystem: github-actions, directory: /, schedule: { interval: monthly }, groups: { actions: { patterns: ["*"] } } }
   - { package-ecosystem: maven, directory: /sample-app/api, schedule: { interval: monthly }, groups: { java: { patterns: ["*"] } } }
-  - { package-ecosystem: npm, directory: /sample-app/web, schedule: { interval: monthly }, groups: { web: { patterns: ["*"] } } }
+  - { package-ecosystem: npm, directory: /sample-app/web, schedule: { interval: monthly }, groups: { web: { patterns: ["*"] } }, ignore: [{ dependency-name: typescript, update-types: ["version-update:semver-major"] }] }

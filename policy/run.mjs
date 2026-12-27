@@ -1,6 +1,6 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
 import { readFileSync } from 'node:fs';
-import { evaluate, nextFixStep, parseDecision, pickNextStory, PR_KINDS } from './lib.mjs';
+import { evaluate, isManifest, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
 
 const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_API_URL: api = 'https://api.github.com' } = process.env;
@@ -37,7 +37,7 @@ const dispatch = (workflow, ref, inputs) => gh('POST', `/actions/workflows/${wor
 
 async function loadDecisions(branch) {
   const runs = await list(`/actions/workflows/${config.decisionWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
-  return runs.map((r) => parseDecision(r, { ownerId: config.ownerId, defaultBranch: branch })).filter(Boolean);
+  return runs.flatMap((r) => parseDecisions(r, { ownerId: config.ownerId, defaultBranch: branch }));
 }
 
 async function ciState(sha) {
@@ -77,11 +77,41 @@ async function startNextStory(branch) {
   console.log('No approved story is waiting.');
 }
 
+async function readFile(path, ref) {
+  const url = `/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`;
+  return Buffer.from((await gh('GET', url)).content, 'base64').toString('utf8');
+}
+
+// Adds the full text of dependency manifests, before and after, so new libraries can be found.
+async function withManifests(files, pr) {
+  const { merge_base_commit: base } = await gh('GET', `/compare/${pr.base.sha}...${pr.head.sha}`);
+  return Promise.all(
+    files.map(async (file) => {
+      if (!isManifest(file.filename) || file.status === 'removed') return file.status === 'removed' ? { ...file, before: '', after: '' } : file;
+      const before = file.status === 'modified' ? await readFile(file.filename, base.sha) : '';
+      return { ...file, before, after: await readFile(file.filename, pr.head.sha) };
+    }),
+  );
+}
+
+// One comment per commit, with everything the owner needs to fill in the form.
+async function askOwner(pr, { risk, missing, rejected }, ci) {
+  if (ci !== 'success' || !missing.length || rejected.length) return;
+  const marker = `<!-- decision-needed ${pr.head.sha} -->`;
+  const comments = await list(`/issues/${pr.number}/comments`);
+  if (comments.some((c) => c.user.login === 'github-actions[bot]' && c.body.includes(marker))) return;
+  const form = `https://github.com/${repo}/actions/workflows/${config.decisionWorkflow}`;
+  await comment(
+    pr.number,
+    `${marker}\n**Checks passed. Decisions needed:** ${missing.join(', ')} (risk: ${risk})\n\n[Open the form](${form}), choose *Run workflow*, and enter number \`${pr.number}\` and commit:\n\n\`\`\`\n${pr.head.sha}\n\`\`\``,
+  );
+}
+
 async function evaluatePr(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
   if (pr.state !== 'open' || pr.base.ref !== branch) return;
   const sha = pr.head.sha;
-  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`), loadDecisions(branch), ciState(sha)]);
+  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha)]);
   const result = evaluate({ number, sha, files, decisions });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
@@ -92,11 +122,15 @@ async function evaluatePr(number, branch) {
   });
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
 
+  await askOwner(pr, result, ci);
+
   const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
   if (byClaude && (ci === 'failure' || result.rejected.length)) {
     return requestFix(pr, ci === 'failure' ? 'checks failed' : 'review said revise', branch);
   }
   if (!byClaude || pr.draft || ci !== 'success' || !result.allowed) return;
+  // Look again just before merging, in case the owner started a new decision meanwhile.
+  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch) }).allowed) return;
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
@@ -105,32 +139,50 @@ async function evaluatePr(number, branch) {
 
 // Runs inside the owner-decision workflow. Failing here means the decision does not count.
 async function checkDecision() {
-  const { KIND: kind, VERDICT: verdict, NUMBER, SHA: sha, NOTE: note, ACTOR_ID, RUN_ID } = process.env;
+  const { NUMBER, SHA: sha, NOTE: note, REVIEW_LINK: link, RUN_ID } = process.env;
   const run = await gh('GET', `/actions/runs/${RUN_ID}`);
   const branch = await defaultBranch();
-  if (Number(ACTOR_ID) !== config.ownerId || run.triggering_actor.id !== config.ownerId) throw new Error('Only the owner can record a decision.');
-  if (!parseDecision({ ...run, conclusion: 'success' }, { ownerId: config.ownerId, defaultBranch: branch })) {
-    throw new Error('Check the inputs: number must be digits, and sha must be 7 to 40 lowercase hex characters (or - for scope).');
+  const decisions = parseDecisions(
+    { ...run, status: 'completed', conclusion: 'success' },
+    { ownerId: config.ownerId, defaultBranch: branch },
+  );
+  if (!decisions.length) {
+    throw new Error('Not recorded. Only the owner can decide, on the default branch. Tick at least one box. A pull request needs its full 40-character commit. Scope is recorded alone, with - as the commit.');
   }
-  if (!PR_KINDS.includes(kind)) return console.log(`${kind} ${verdict} recorded for milestone ${NUMBER}`);
+  const { verdict } = decisions[0];
+  const kinds = decisions.map((d) => d.kind);
+  if (kinds.includes('scope')) return console.log(`scope ${verdict} recorded for milestone ${NUMBER}`);
+  if (kinds.includes('independent-review') && !isReviewLink(link)) {
+    throw new Error('Not recorded. The independent review needs an https link to the review itself.');
+  }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
-  if (!pr.head.sha.startsWith(sha)) throw new Error(`PR #${NUMBER} is now at ${pr.head.sha}. Review that commit first.`);
-  await comment(NUMBER, `**Decision recorded:** ${kind} → **${verdict}** for commit ${pr.head.sha}\n\n${note || 'No note.'}\n\n[Evidence: workflow run](${run.html_url})`);
+  if (pr.head.sha !== sha) throw new Error(`PR #${NUMBER} is now at ${pr.head.sha}. Review that commit first.`);
+  const lines = kinds.map((kind) =>
+    kind === 'independent-review'
+      ? `- independent review → **${verdict}** (done by an outside reviewer; the owner recorded the result)`
+      : `- ${kind} gate → **${verdict}** (decided by the owner)`,
+  );
+  await comment(NUMBER, `**Recorded by the owner** for commit ${sha}\n\n${lines.join('\n')}\n\n${link ? `Review: ${link}\n\n` : ''}Note: ${note || 'none'}\n\n[Evidence: workflow run](${run.html_url})`);
+}
+
+// Reads changed paths (NUL separated) and refuses any that Claude may not touch.
+function checkPaths() {
+  const blocked = protectedPaths(readFileSync(0, 'utf8').split('\0').filter(Boolean));
+  if (blocked.length) throw new Error(`Claude may not change the controls. A person must change: ${blocked.join(', ')}`);
 }
 
 async function onEvent() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH));
   const branch = await defaultBranch();
-  if (event.pull_request) return evaluatePr(event.pull_request.number, branch);
   if (event.inputs?.number) return evaluatePr(Number(event.inputs.number), branch);
   const run = event.workflow_run;
   if (!run) return startNextStory(branch);
-  const decision = parseDecision(run, { ownerId: config.ownerId, defaultBranch: branch });
+  const [decision] = parseDecisions(run, { ownerId: config.ownerId, defaultBranch: branch });
   if (decision?.kind === 'scope') return startNextStory(branch);
   if (decision) return evaluatePr(decision.number, branch);
   const pulls = (await list('/pulls?state=open')).filter((p) => p.head.sha === run.head_sha);
   for (const pr of pulls) await evaluatePr(pr.number, branch);
 }
 
-const commands = { 'check-decision': checkDecision, event: onEvent };
+const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, event: onEvent };
 await commands[process.argv[2]]();

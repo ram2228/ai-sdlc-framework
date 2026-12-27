@@ -17,8 +17,11 @@ env:
   GH_TOKEN: ${{ github.token }}
   GH_REPO: ${{ github.repository }}
 jobs:
-  # Claude runs here with read-only access. Its only output is a patch.
+  # Claude runs here. It can read and edit files, but it cannot run commands or reach GitHub.
+  # Its token is in an environment that only the default branch can use.
   write-code:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: claude
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -56,33 +59,71 @@ jobs:
             echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           fi
           echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with: { distribution: temurin, java-version: 21, cache: maven }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: npm install --global @anthropic-ai/claude-code@2.1.358
       - name: Let Claude write the change
         run: |
-          claude --print --max-turns 80 --permission-mode acceptEdits \
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(npm *),Bash(npx *),Bash(mvn *),Bash(node *),Bash(git status*),Bash(git diff*)" \
-            < "$RUNNER_TEMP/task.md" > "$RUNNER_TEMP/summary.md"
+          git show "origin/$DEFAULT_BRANCH:CLAUDE.md" > "$RUNNER_TEMP/rules.md"
+          cat "$RUNNER_TEMP/rules.md" "$RUNNER_TEMP/task.md" | claude --print --restricted --max-turns 80 \
+            --permission-mode acceptEdits --tools "Read,Edit,Write,Glob,Grep" --strict-mcp-config \
+            > "$RUNNER_TEMP/summary.md"
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ""
-      - name: Save the patch
+      - name: Save the patch, unless it holds the token
         run: |
-          mkdir out
-          git add -A -- . ':!out'
-          git diff --cached --binary "${{ steps.task.outputs.base }}" > out/change.patch
-          test -s out/change.patch
-          tail -c 20000 "$RUNNER_TEMP/summary.md" > out/summary.md
-          echo "${{ steps.task.outputs.base }}" > out/base
+          mkdir "$RUNNER_TEMP/out"
+          git add -A
+          git diff --cached --binary "${{ steps.task.outputs.base }}" > "$RUNNER_TEMP/out/change.patch"
+          test -s "$RUNNER_TEMP/out/change.patch"
+          tail -c 20000 "$RUNNER_TEMP/summary.md" > "$RUNNER_TEMP/out/summary.md"
+          echo "${{ steps.task.outputs.base }}" > "$RUNNER_TEMP/out/base"
+          test -n "$SECRET"
+          if grep -rqF -e "$SECRET" -e "sk-ant-" "$RUNNER_TEMP/out"; then echo "::error::A token is in the output."; exit 1; fi
+        env:
+          SECRET: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: change, path: out, retention-days: 7 }
+        with: { name: change, path: "${{ runner.temp }}/out", retention-days: 7 }
+
+  # Project tools run here, so this job has no secrets and a read-only token.
+  format:
+    needs: write-code
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: gh run download "$GITHUB_RUN_ID" --name change --dir "$RUNNER_TEMP/out"
+      - name: Apply the patch
+        run: |
+          BASE=$(cat "$RUNNER_TEMP/out/base"); [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git checkout -q "$BASE"
+          git apply --index "$RUNNER_TEMP/out/change.patch"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 21 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - name: Format Java and update the npm lock file
+        run: |
+          (cd sample-app/api && mvn -B -ntp -q spotless:apply) || echo "::warning::Formatting failed. CI will report the cause."
+          (cd sample-app/web && npm install --package-lock-only --ignore-scripts --no-audit --no-fund) || echo "::warning::Lock file not updated."
+          git add -A
+          git diff --cached --binary "$(cat "$RUNNER_TEMP/out/base")" > "$RUNNER_TEMP/out/change.patch"
+        env:
+          GH_TOKEN: ""
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: formatted, path: "${{ runner.temp }}/out", retention-days: 7 }
 
   # No AI and no project code runs here. This job only applies the patch and opens the pull request.
   publish:
-    needs: write-code
+    needs: [write-code, format]
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -94,15 +135,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
-      - run: gh run download "$GITHUB_RUN_ID" --name change --dir "$RUNNER_TEMP/change"
+      - run: gh run download "$GITHUB_RUN_ID" --name formatted --dir "$RUNNER_TEMP/change"
       - name: Apply, push and open the pull request
         run: |
           BASE=$(cat "$RUNNER_TEMP/change/base"); [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          cp -r policy "$RUNNER_TEMP/policy"   # the rules from the default branch
           git checkout -q -B "$BRANCH" "$BASE"
           git apply --index "$RUNNER_TEMP/change/change.patch"
-          if git diff --cached --name-only | grep -qE '^(\.github|policy)/'; then
-            echo "::error::Claude may not change the controls. A person must make this change."; exit 1
-          fi
+          git diff --cached --name-only --no-renames -z | node "$RUNNER_TEMP/policy/run.mjs" check-paths
           git config user.name "claude-worker"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -q -m "Claude: $MODE #$NUMBER"

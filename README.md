@@ -1,5 +1,7 @@
 # AI SDLC framework
 
+[![CI](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml)
+
 A delivery process where AI writes the code, a different AI reviews it, automated checks test it, and a person decides at four gates. By [PermiesIntelli](https://www.permiesintelli.com).
 
 **Status: early.** The framework is being built and tested in the open. It has not delivered a production system yet.
@@ -9,7 +11,7 @@ flowchart LR
   A[Owner approves scope] --> B[Claude writes a patch]
   B --> C[Pull request]
   C --> D[Automated checks]
-  D -->|fail, max 2 tries| B
+  D -->|fail, max 3 tries| B
   D --> E[Independent AI review]
   E -->|revise| B
   E --> F{High risk?}
@@ -38,7 +40,7 @@ Open http://localhost:8088.
 ## Use it in your own repository
 1. Copy `.github/`, `policy/`, `docs/` and `CLAUDE.md`.
 2. Put your numeric GitHub user ID in `policy/config.json` (`ownerId`).
-3. Run `claude setup-token` and save the result as the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
+3. Create an environment called `claude` that only `main` can use. Run `claude setup-token` and save the result there as the secret `CLAUDE_CODE_OAUTH_TOKEN`.
 4. In Settings → Actions → General, allow GitHub Actions to create pull requests.
 5. Create the labels `story`, `in-progress` and `needs-human`.
 6. Add a rule for `main` that requires a pull request, the CI jobs and `policy/merge-allowed`.
