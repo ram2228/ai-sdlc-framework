@@ -10,6 +10,23 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Only for runs that a workflow started on a pull request branch. No project code runs in this job.
+  report:
+    name: Tell the policy
+    needs: [policy, api, web, e2e, security]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - run: |
+          PR=$(gh pr list --head "$GITHUB_REF_NAME" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$PR" ]; then gh workflow run policy.yml -f number="$PR" -f after="$GITHUB_RUN_ID"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
   policy:
     name: Policy tests
     runs-on: ubuntu-latest
