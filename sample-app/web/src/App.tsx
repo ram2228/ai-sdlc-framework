@@ -40,7 +40,7 @@ export function App() {
       {!failed && !gates && <p>Loading…</p>}
       {!failed && gates && (
         <p tabIndex={-1} ref={focusAfterRetry}>
-          {gates.length === 1 ? '1 gate' : `${gates.length} gates`}
+          {gates.length === 0 ? 'There are no gates yet.' : gates.length === 1 ? '1 gate' : `${gates.length} gates`}
         </p>
       )}
       <ol>

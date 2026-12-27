@@ -24,11 +24,19 @@ test('uses the singular for one gate', async () => {
   expect(await screen.findByText('1 gate')).toBeTruthy();
 });
 
+test('says there are no gates when the list is empty, instead of a count', async () => {
+  respondWith(() => Response.json([]));
+  render(<App />);
+  expect(await screen.findByText('There are no gates yet.')).toBeTruthy();
+  expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+});
+
 test('shows no count while loading', () => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
   render(<App />);
   expect(screen.getByText('Loading…')).toBeTruthy();
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+  expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
 
@@ -83,5 +91,6 @@ test('says so when the API fails, and shows no count', async () => {
   render(<App />);
   expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+  expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
