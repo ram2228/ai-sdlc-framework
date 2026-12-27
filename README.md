@@ -1,5 +1,7 @@
 # AI SDLC framework
 
+[![CI](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml)
+
 A delivery process where AI writes the code, a different AI reviews it, automated checks test it, and a person decides at four gates. By [PermiesIntelli](https://www.permiesintelli.com).
 
 **Status: early.** The framework is being built and tested in the open. It has not delivered a production system yet.
