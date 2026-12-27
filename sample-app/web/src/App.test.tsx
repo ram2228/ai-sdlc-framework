@@ -94,3 +94,36 @@ test('says so when the API fails, and shows no count', async () => {
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
+
+test('hides the questions and shows them again, and keeps the names', async () => {
+  respondWith(() => Response.json([gate(1), gate(2)]));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Hide questions' }));
+  expect(screen.queryByText(/^Question \d\?$/)).toBeNull();
+  expect(screen.getAllByText(/^Gate \d$/).map((name) => name.textContent)).toEqual(['Gate 1', 'Gate 2']);
+  expect(screen.queryByRole('button', { name: 'Hide questions' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show questions' }));
+  expect(screen.getAllByText(/^Question \d\?$/)).toHaveLength(2);
+  expect(screen.getByRole('button', { name: 'Hide questions' })).toBeTruthy();
+});
+
+test('has no button for the questions while loading', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  render(<App />);
+  expect(screen.queryByRole('button', { name: /questions/ })).toBeNull();
+});
+
+test('has no button for the questions when the list is empty', async () => {
+  respondWith(() => Response.json([]));
+  render(<App />);
+  await screen.findByText('There are no gates yet.');
+  expect(screen.queryByRole('button', { name: /questions/ })).toBeNull();
+});
+
+test('has no button for the questions when loading fails', async () => {
+  respondWith(() => new Response(null, { status: 500 }));
+  render(<App />);
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: /questions/ })).toBeNull();
+});

@@ -9,6 +9,7 @@ export function App() {
   const [failed, setFailed] = useState(false);
 
   const [attempt, setAttempt] = useState(0);
+  const [showQuestions, setShowQuestions] = useState(true);
 
   useEffect(() => {
     fetch('/api/gates')
@@ -43,11 +44,16 @@ export function App() {
           {gates.length === 0 ? 'There are no gates yet.' : gates.length === 1 ? '1 gate' : `${gates.length} gates`}
         </p>
       )}
+      {!failed && gates && gates.length > 0 && (
+        <button type="button" onClick={() => setShowQuestions((shown) => !shown)}>
+          {showQuestions ? 'Hide questions' : 'Show questions'}
+        </button>
+      )}
       <ol>
         {gates?.map((gate) => (
           <li key={gate.position}>
             <strong>{gate.name}</strong>
-            <span>{gate.question}</span>
+            {showQuestions && <span>{gate.question}</span>}
           </li>
         ))}
       </ol>
