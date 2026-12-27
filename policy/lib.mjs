@@ -31,14 +31,22 @@ export function classifyFile(path) {
 }
 
 // Database code can sit in any file, so the changed lines and the lines around them count too.
-const DATABASE_CODE =
-  /jdbc|EntityManager|@(Native)?Query\b|create(Native)?Query\s*\(|\b(insert\s+into|delete\s+from|truncate\s+table)\b|\bselect\b.+\bfrom\b|\bupdate\s+\S+\s+set\b/i;
+// Calling an existing repository is not a new query, so that alone stays normal.
+const DATABASE_CODE = [
+  /jdbc|EntityManager|CriteriaBuilder|DSLContext|MongoTemplate|@(Native)?Query\b|create(Native)?Query(Builder)?\s*\(/i,
+  /\b(prisma|knex|sequelize|typeorm|mongoose|sqlalchemy|\w*dbContext)\b|\bDB::|::(query|where\w*)\s*\(/i,
+  /\$?(query|execute)Raw|\b(executeQuery|executeUpdate|rawQuery|whereRaw|selectRaw)\b|\b(cursor|cur|conn|connection|db|pool)\.(query|execute)\s*\(/i,
+  /\b(insert\s+into|delete\s+from|truncate\s+table)\b|\bupdate\s+\S+\s+set\b/i,
+  // In capitals this is SQL. Otherwise it must look like a list of columns, not like a sentence.
+  /\bSELECT\b.+\bFROM\b/,
+  /\bselect\s+(distinct\s+)?[^\s,]+(\s+as\s+\w+)?(\s*,\s*[^\s,]+(\s+as\s+\w+)?)*\s+from\b/i,
+];
 
 function classifyContent({ filename, patch, changes }) {
   if (ROUTINE.test(filename)) return 'routine';
   // GitHub leaves out the text of a very large change. What cannot be read is not proof of low risk.
   if (patch === undefined) return changes > 0 ? 'high' : 'routine';
-  return DATABASE_CODE.test(patch) ? 'high' : 'routine';
+  return DATABASE_CODE.some((rule) => rule.test(patch)) ? 'high' : 'routine';
 }
 
 export function classify(files) {

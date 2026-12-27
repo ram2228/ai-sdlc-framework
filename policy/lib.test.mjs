@@ -77,9 +77,11 @@ test('database code is high risk in any file, also when only the lines around th
   const database = [
     '+    return jdbc.sql(text).list();', '+  @Query("from Gate")', '+  entityManager.createNativeQuery(text);', '+  "SELECT name FROM gates"',
     '-  "select name from gates"', '+  "delete from gates"', '+  "INSERT INTO gates"', '+  "UPDATE gates SET name = 1"', '     jdbc.sql(\n+      text)',
+    '+  "select distinct g.name as n, count(*) from gates g"', '+  "SELECT coalesce(a, b) x FROM gates"', '+  dbContext.Gates.ToList()', '+  prisma.gate.findMany()',
+    "+  DB::table('gates')", "+  Gate::where('name', $name)", '+  cursor.execute(text)', '+  await pool.query(text)', '+  prisma.$queryRaw(text)', "+  repo.createQueryBuilder('gate')",
   ];
   for (const patch of database) assert.equal(risk(patch), 'high', patch);
-  for (const patch of ['+    return gates.findAll();', '+  Select a gate', '+  setGates(list)']) assert.equal(risk(patch), 'normal', patch);
+  for (const patch of ['+    return gates.findAll();', '+  gateRepository.findById(id).orElseThrow()', '+  const message = "Select a gate from the list";', '+  Select a gate', '+  setGates(list)']) assert.equal(risk(patch), 'normal', patch);
   assert.equal(risk('+ How to select rows from a table', 'README.md'), 'routine');
   assert.equal(risk(undefined), 'high');
   assert.equal(risk(undefined, 'web/logo.png', 0), 'normal');
