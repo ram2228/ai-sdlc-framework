@@ -173,8 +173,22 @@ export function parseAutomaticReview(run, { defaultBranch, reviewWorkflow }) {
   return { number: Number(match[1]), sha: match[2], verdict, runNumber: run.run_number };
 }
 
-// Strict check of what the reviewer wrote. Returns a list of problems; an empty list means a valid approval.
-export function checkReview(text, sha) {
+// Numbers the lines under "Acceptance criteria" in a story: C1, C2 and so on. Indented lines belong to the line above.
+export function acceptanceCriteria(body) {
+  const section = (body ?? '').replace(/\r/g, '').split(/^#{1,6} +/m).find((part) => /^acceptance criteria\s*\n/i.test(part));
+  if (!section) return [];
+  const items = [];
+  for (const line of section.split('\n').slice(1)) {
+    if (!line.trim()) continue;
+    const text = line.replace(/^\s*([-*+]|\d+[.)])\s+(\[[ x]\]\s+)?/i, '').trim();
+    if (/^\s{2,}/.test(line) && items.length) items[items.length - 1] += ` ${text}`;
+    else items.push(text);
+  }
+  return items.map((text, i) => ({ id: `C${i + 1}`, text }));
+}
+
+// Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.
+export function checkReview(text, sha, expected) {
   let review;
   try {
     review = JSON.parse(text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, '$1'));
@@ -187,7 +201,12 @@ export function checkReview(text, sha) {
   if (![blocking, criteria, notes].every(Array.isArray)) return ['The review has a field of the wrong type.'];
   const problems = [];
   if (commit !== sha) problems.push('The review is for another commit.');
-  if (criteria.length === 0) problems.push('No acceptance criterion was checked.');
+  if (expected.length === 0) problems.push('The story has no acceptance criteria.');
+  const ids = criteria.map((c) => c?.id);
+  const skipped = expected.filter((id) => !ids.includes(id));
+  if (skipped.length) problems.push(`Not checked: ${skipped.join(', ')}.`);
+  if (new Set(ids).size !== ids.length) problems.push('A criterion is answered twice.');
+  if (ids.some((id) => !expected.includes(id))) problems.push('The review answers a criterion that is not in the story.');
   if (!criteria.every((c) => c?.met === true && typeof c.evidence === 'string' && c.evidence.trim())) problems.push('An acceptance criterion is not met, or has no evidence.');
   if (blocking.length) problems.push('The review lists blocking problems.');
   if (verdict !== 'approve') problems.push('The verdict is not "approve".');

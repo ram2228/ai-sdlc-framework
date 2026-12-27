@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
+  acceptanceCriteria,
   canReviewAutomatically,
   changesArchitecture,
   checkReview,
@@ -252,25 +253,45 @@ test('binary, renamed-only, empty and test-removing changes are excluded', () =>
   assert.equal(canReviewAutomatically([changed('src/App.test.tsx', { status: 'removed' })]), false);
 });
 
-const REVIEW = { commit: SHA, verdict: 'approve', criteria: [{ criterion: 'a', met: true, evidence: 'App.tsx' }], blocking: [], notes: [] };
-const check = (over = {}) => checkReview(JSON.stringify({ ...REVIEW, ...over }), SHA);
+const REVIEW = { commit: SHA, verdict: 'approve', criteria: ['C1', 'C2'].map((id) => ({ id, met: true, evidence: 'App.tsx' })), blocking: [], notes: [] };
+const IDS = ['C1', 'C2'];
+const answer = (id, over = {}) => ({ id, met: true, evidence: 'x', ...over });
+const check = (over = {}, ids = IDS) => checkReview(JSON.stringify({ ...REVIEW, ...over }), SHA, ids);
 
 test('a complete approval for this commit is valid', () => {
   assert.deepEqual(check(), []);
-  assert.deepEqual(checkReview(`\`\`\`json\n${JSON.stringify(REVIEW)}\n\`\`\``, SHA), []);
+  assert.deepEqual(checkReview(`\`\`\`json\n${JSON.stringify(REVIEW)}\n\`\`\``, SHA, IDS), []);
 });
 
 test('anything else in a review counts as revise', () => {
   const bad = [
     { verdict: 'revise' }, { verdict: 'APPROVE' }, { commit: SHA.slice(0, 7) }, { commit: 'f'.repeat(40) }, { criteria: [] },
-    { criteria: [{ criterion: 'a', met: false, evidence: 'x' }] }, { criteria: [{ criterion: 'a', met: 'true', evidence: 'x' }] },
-    { criteria: [{ criterion: 'a', met: true, evidence: ' ' }] }, { criteria: [null] }, { blocking: [{ file: 'a', problem: 'b' }] },
+    { criteria: [answer('C1'), answer('C2', { met: false })] }, { criteria: [answer('C1'), answer('C2', { met: 'true' })] },
+    { criteria: [answer('C1'), answer('C2', { evidence: ' ' })] }, { criteria: [answer('C1'), null] }, { blocking: [{ file: 'a', problem: 'b' }] },
     { blocking: null }, { notes: undefined }, { extra: 1 },
   ];
   for (const over of bad) assert.notDeepEqual(check(over), [], JSON.stringify(over));
   for (const text of ['', 'approve', '{}', 'null', `Looks good.\n${JSON.stringify(REVIEW)}`, JSON.stringify(REVIEW).slice(0, -5)]) {
-    assert.notDeepEqual(checkReview(text, SHA), [], text);
+    assert.notDeepEqual(checkReview(text, SHA, IDS), [], text);
   }
+});
+
+test('an approval must answer every criterion once, and no others', () => {
+  assert.deepEqual(check({ criteria: [answer('C2'), answer('C1')] }), []);
+  assert.deepEqual(check({ criteria: [answer('C1')] }), ['Not checked: C2.']);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C2')] }), []);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C3')] }), []);
+  assert.notDeepEqual(check({ criteria: [answer('C1'), { met: true, evidence: 'x' }] }), []);
+  assert.notDeepEqual(check({ criteria: [] }, []), [], 'a story without criteria');
+  const ten = Array.from({ length: 10 }, (_, i) => `C${i + 1}`);
+  for (const left of ten) assert.deepEqual(check({ criteria: ten.filter((id) => id !== left).map((id) => answer(id)) }, ten), [`Not checked: ${left}.`]);
+});
+
+test('finds every criterion in a story', () => {
+  const body = '### Who\r\nMe\r\n\r\n### Acceptance criteria\r\n- One\r\n* Two\r\n  with more\r\n\r\n1. Three\r\n- [ ] Four\r\nFive\r\n\r\n### Not included\r\n- Six';
+  assert.deepEqual(acceptanceCriteria(body).map((c) => `${c.id} ${c.text}`), ['C1 One', 'C2 Two with more', 'C3 Three', 'C4 Four', 'C5 Five']);
+  assert.deepEqual(acceptanceCriteria('No heading'), []);
+  assert.deepEqual(acceptanceCriteria(null), []);
 });
 
 const reviewCtx = { defaultBranch: 'main', reviewWorkflow: 'claude-review.yml' };

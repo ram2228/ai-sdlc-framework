@@ -1,6 +1,7 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
 import { readFileSync } from 'node:fs';
 import {
+  acceptanceCriteria,
   canReviewAutomatically,
   checkReview,
   evaluate,
@@ -196,6 +197,23 @@ function checkPaths() {
   if (blocked.length) throw new Error(`Claude may not change the controls. A person must change: ${blocked.join(', ')}`);
 }
 
+// The story a pull request closes. Only a story written by the owner is trusted.
+async function loadStory(pr) {
+  const number = /^closes #(\d+)/im.exec(pr.body ?? '')?.[1];
+  if (!number) throw new Error('The pull request does not say which story it closes.');
+  const story = await gh('GET', `/issues/${number}`);
+  if (story.pull_request || story.user.id !== config.ownerId) throw new Error(`#${number} is not a story written by the owner.`);
+  return { ...story, criteria: acceptanceCriteria(story.body) };
+}
+
+// Prints the story for the reviewer, with a number on every criterion.
+async function printStory() {
+  const story = await loadStory(await gh('GET', `/pulls/${process.env.NUMBER}`));
+  if (!story.criteria.length) throw new Error('The story has no acceptance criteria.');
+  const criteria = story.criteria.map((c) => `${c.id}: ${c.text}`).join('\n');
+  console.log(`# Story\n\n${story.title}\n\n${story.body}\n\n# Criteria to answer, each exactly once\n\n${criteria}`);
+}
+
 // Runs in the review workflow, in a job without AI. It fails unless the review is a valid approval.
 async function checkAutomaticReview() {
   const { NUMBER, SHA: sha, REVIEW_FILE } = process.env;
@@ -207,7 +225,7 @@ async function checkAutomaticReview() {
   }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
   const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
-  const problems = checkReview(text, sha);
+  const problems = checkReview(text, sha, (await loadStory(pr)).criteria.map((c) => c.id));
   if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
   if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
   const shadow = config.automaticReview !== 'active';
@@ -234,5 +252,5 @@ async function onEvent() {
   for (const pr of pulls) await evaluatePr(pr.number, branch);
 }
 
-const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, 'check-review': checkAutomaticReview, event: onEvent };
+const commands = { 'check-decision': checkDecision, 'check-paths': checkPaths, 'check-review': checkAutomaticReview, story: printStory, event: onEvent };
 await commands[process.argv[2]]();

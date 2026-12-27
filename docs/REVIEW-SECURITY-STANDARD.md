@@ -31,7 +31,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
 - It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, and removed tests. One such file excludes the whole pull request.
-- It counts for one full commit. A missing, unclear, late or incomplete answer means revise.
+- It counts for one full commit. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
 - The checks must still pass, and the owner can still say revise.
 
 **Trial (now):** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count. To end the trial:
