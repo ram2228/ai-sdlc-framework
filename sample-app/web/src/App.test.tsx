@@ -15,6 +15,7 @@ test('shows the gates from the API and how many there are', async () => {
   render(<App />);
   expect(await screen.findByText('3 gates')).toBeTruthy();
   expect(screen.getByText('Gate 2')).toBeTruthy();
+  expect(document.activeElement).toBe(document.body);
 });
 
 test('uses the singular for one gate', async () => {
@@ -28,6 +29,7 @@ test('shows no count while loading', () => {
   render(<App />);
   expect(screen.getByText('Loading…')).toBeTruthy();
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+  expect(document.activeElement).toBe(document.body);
 });
 
 const failThenHold = () => {
@@ -58,6 +60,7 @@ test('loads the gates on a second try', async () => {
 
   api.answer(Response.json([gate(1), gate(2)]));
   expect(await screen.findByText('2 gates')).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByText('2 gates'));
   expect(screen.getByText('Gate 2')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
@@ -71,7 +74,7 @@ test('shows the error and the button again when the second try fails', async () 
 
   api.answer(new Response(null, { status: 500 }));
   expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
-  expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' }));
   expect(screen.queryByText('Loading…')).toBeNull();
 });
 
@@ -80,4 +83,5 @@ test('says so when the API fails, and shows no count', async () => {
   render(<App />);
   expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+  expect(document.activeElement).toBe(document.body);
 });
