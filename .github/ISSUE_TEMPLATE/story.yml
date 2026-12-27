@@ -1,0 +1,19 @@
+name: Story
+description: Something a user needs
+labels: [story]
+body:
+  - type: textarea
+    id: need
+    attributes: { label: Who needs what and why, placeholder: "As a ..., I want ..., so that ..." }
+    validations: { required: true }
+  - type: textarea
+    id: criteria
+    attributes: { label: Acceptance criteria, description: One testable statement per line }
+    validations: { required: true }
+  - type: textarea
+    id: impact
+    attributes: { label: "Effect on data, security, API and screens", value: None }
+    validations: { required: true }
+  - type: textarea
+    id: out
+    attributes: { label: Not included }

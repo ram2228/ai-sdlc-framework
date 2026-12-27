@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:5432/sample
+    username: sample
+    password: ${DB_PASSWORD:}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health

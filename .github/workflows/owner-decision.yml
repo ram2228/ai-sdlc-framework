@@ -1,0 +1,45 @@
+name: Owner decision
+# The finished run IS the approval record: who, what, which commit, when.
+run-name: decision kind=${{ inputs.kind }} verdict=${{ inputs.verdict }} number=${{ inputs.number }} sha=${{ inputs.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: What are you deciding?
+        type: choice
+        options: [security-data, independent-review, scope, architecture, production]
+      verdict:
+        description: Your decision
+        type: choice
+        options: [approve, revise]
+      number:
+        description: Pull request number (for scope, the milestone number)
+        required: true
+      sha:
+        description: First 7 or more characters of the commit you reviewed (- for scope)
+        default: "-"
+        required: true
+      note:
+        description: Reason, or a link to the review
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  issues: write
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.repository.default_branch }}", persist-credentials: false }
+      - run: node policy/run.mjs check-decision
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTOR_ID: ${{ github.actor_id }}
+          RUN_ID: ${{ github.run_id }}
+          KIND: ${{ inputs.kind }}
+          VERDICT: ${{ inputs.verdict }}
+          NUMBER: ${{ inputs.number }}
+          SHA: ${{ inputs.sha }}
+          NOTE: ${{ inputs.note }}

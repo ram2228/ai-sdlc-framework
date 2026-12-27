@@ -1,0 +1,116 @@
+name: Claude work
+run-name: claude mode=${{ inputs.mode }} number=${{ inputs.number }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [implement, fix]
+      number:
+        description: Story number (implement) or pull request number (fix)
+        required: true
+permissions: {}
+concurrency: claude-work
+env:
+  MODE: ${{ inputs.mode }}
+  NUMBER: ${{ inputs.number }}
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+jobs:
+  # Claude runs here with read-only access. Its only output is a patch.
+  write-code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+    outputs:
+      branch: ${{ steps.task.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - id: task
+        name: Collect the task from trusted sources only
+        run: |
+          [[ "$NUMBER" =~ ^[0-9]+$ ]]
+          OWNER_ID=$(jq .ownerId policy/config.json)
+          if [ "$MODE" = implement ]; then
+            gh api "repos/$GH_REPO/issues/$NUMBER" > "$RUNNER_TEMP/issue.json"
+            [ "$(jq .user.id "$RUNNER_TEMP/issue.json")" = "$OWNER_ID" ]
+            jq -r '"Implement this story.\n\n# " + .title + "\n\n" + .body' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/task.md"
+            echo "branch=claude/story-$NUMBER" >> "$GITHUB_OUTPUT"
+          else
+            gh api "repos/$GH_REPO/pulls/$NUMBER" > "$RUNNER_TEMP/pr.json"
+            [ "$(jq -r .head.repo.full_name "$RUNNER_TEMP/pr.json")" = "$GH_REPO" ]
+            BRANCH=$(jq -r .head.ref "$RUNNER_TEMP/pr.json"); [[ "$BRANCH" =~ ^claude/story-[0-9]+$ ]]
+            SHA=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")
+            git checkout -q "$SHA"
+            {
+              echo "Fix this pull request. Newest recorded decisions, then the failed check logs:"
+              gh api --paginate "repos/$GH_REPO/issues/$NUMBER/comments" --jq '.[] | select(.user.login == "github-actions[bot]") | .body' | tail -c 6000
+              RUN=$(gh run list --workflow ci.yml --commit "$SHA" --status failure --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+              if [ -n "$RUN" ]; then gh run view "$RUN" --log-failed | tail -c 20000; fi
+            } > "$RUNNER_TEMP/task.md"
+            echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          fi
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 21, cache: maven }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24 }
+      - run: npm install --global @anthropic-ai/claude-code@2.1.358
+      - name: Let Claude write the change
+        run: |
+          claude --print --max-turns 80 --permission-mode acceptEdits \
+            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(npm *),Bash(npx *),Bash(mvn *),Bash(node *),Bash(git status*),Bash(git diff*)" \
+            < "$RUNNER_TEMP/task.md" > "$RUNNER_TEMP/summary.md"
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ""
+      - name: Save the patch
+        run: |
+          mkdir out
+          git add -A -- . ':!out'
+          git diff --cached --binary "${{ steps.task.outputs.base }}" > out/change.patch
+          test -s out/change.patch
+          tail -c 20000 "$RUNNER_TEMP/summary.md" > out/summary.md
+          echo "${{ steps.task.outputs.base }}" > out/base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: change, path: out, retention-days: 7 }
+
+  # No AI and no project code runs here. This job only applies the patch and opens the pull request.
+  publish:
+    needs: write-code
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      BRANCH: ${{ needs.write-code.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
+      - run: gh run download "$GITHUB_RUN_ID" --name change --dir "$RUNNER_TEMP/change"
+      - name: Apply, push and open the pull request
+        run: |
+          BASE=$(cat "$RUNNER_TEMP/change/base"); [[ "$BASE" =~ ^[0-9a-f]{40}$ ]]
+          git checkout -q -B "$BRANCH" "$BASE"
+          git apply --index "$RUNNER_TEMP/change/change.patch"
+          if git diff --cached --name-only | grep -qE '^(\.github|policy)/'; then
+            echo "::error::Claude may not change the controls. A person must make this change."; exit 1
+          fi
+          git config user.name "claude-worker"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Claude: $MODE #$NUMBER"
+          git push origin "$BRANCH"
+          if [ "$MODE" = implement ]; then
+            { printf 'Closes #%s\n\n' "$NUMBER"; cat "$RUNNER_TEMP/change/summary.md"; } > "$RUNNER_TEMP/body.md"
+            gh pr create --head "$BRANCH" --title "Story #$NUMBER: $(gh issue view "$NUMBER" --json title --jq .title)" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          PR=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number')
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run policy.yml -f number="$PR"

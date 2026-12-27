@@ -1,0 +1,28 @@
+name: Policy
+# pull_request_target is safe here: only the default branch is checked out, and no pull request code runs.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [CI, Owner decision]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Pull request to check again (empty = start the next approved story)
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  statuses: write
+  actions: write
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: "${{ github.event.repository.default_branch }}", persist-credentials: false }
+      - run: node policy/run.mjs event
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

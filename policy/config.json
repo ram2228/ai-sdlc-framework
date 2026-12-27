@@ -1,0 +1,8 @@
+{
+  "ownerId": 8307490,
+  "maxFixAttempts": 2,
+  "decisionWorkflow": "owner-decision.yml",
+  "ciWorkflow": "ci.yml",
+  "workWorkflow": "claude-work.yml",
+  "statusContext": "policy/merge-allowed"
+}
