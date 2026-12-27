@@ -98,18 +98,7 @@ class RequestDeskTest {
         var start = new CyclicBarrier(people);
         List<Callable<Boolean>> decisions = new ArrayList<>();
         for (int i = 0; i < people; i++) {
-          String person = "person-" + i;
-          boolean approve = i % 2 == 0;
-          decisions.add(
-              () -> {
-                start.await();
-                try {
-                  var request = approve ? desk.approve(id, 1, person) : desk.reject(id, 1, person);
-                  return request.decidedBy().equals(person);
-                } catch (RefusedException e) {
-                  return false;
-                }
-              });
+          decisions.add(decisionBy("person-" + i, id, i % 2 == 0, start));
         }
         int counted = 0;
         for (Future<Boolean> result : pool.invokeAll(decisions)) {
@@ -120,5 +109,19 @@ class RequestDeskTest {
     } finally {
       pool.shutdownNow();
     }
+  }
+
+  /** Waits for the others and then decides. It is true if this decision counted. */
+  private Callable<Boolean> decisionBy(
+      String person, String id, boolean approve, CyclicBarrier start) {
+    return () -> {
+      start.await();
+      try {
+        Request request = approve ? desk.approve(id, 1, person) : desk.reject(id, 1, person);
+        return request.decidedBy().equals(person);
+      } catch (RefusedException e) {
+        return false;
+      }
+    };
   }
 }
