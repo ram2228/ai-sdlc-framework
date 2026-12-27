@@ -17,7 +17,8 @@ const stories = {
 };
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
-async function runPolicy({ mode = 'active', change = () => {} } = {}) {
+// during(github, look, path) runs before every read is answered, to change data in the middle of a look.
+async function runPolicy({ mode = 'active', change = () => {}, during = () => {} } = {}) {
   const github = {
     pr: {
       number: 7, state: 'open', draft: false, body: 'Closes #3', labels: [], base: { ref: 'main', sha: 'b'.repeat(40) },
@@ -44,6 +45,7 @@ async function runPolicy({ mode = 'active', change = () => {} } = {}) {
         return send({});
       }
       if (path === '/pulls/7') change(github, ++looks);
+      during(github, looks, path);
       const runs = (list) => send({ workflow_runs: list });
       if (path === '') return send({ default_branch: 'main' });
       if (path === '/pulls/7') return send(github.pr);
@@ -103,6 +105,28 @@ test('a change between the first look and the merge stops the merge', async () =
     Object.entries(changes).map(async ([name, apply]) => {
       const { merge } = await runPolicy({ change: (g, look) => look === 2 && apply(g) });
       assert.equal(merge, undefined, name);
+    }),
+  );
+});
+
+test('a change while the last look is still reading stops the merge', async () => {
+  const changes = {
+    'linked to another story': (g) => (g.pr.body = 'Closes #9'),
+    'no story linked': (g) => (g.pr.body = ''),
+    'new commit': (g) => (g.pr.head.sha = 'c'.repeat(40)),
+    'turned into a draft': (g) => (g.pr.draft = true),
+    'pull request closed': (g) => (g.pr.state = 'closed'),
+    'other target branch': (g) => (g.pr.base.ref = 'other'),
+  };
+  // The pull request was already read in this look. The story it named is being read now.
+  const cases = Object.entries(changes).map(([name, apply]) => [name, (g, look, path) => look === 2 && path === '/issues/3' && apply(g)]);
+  cases.push(['story text edited after it was read', (g, look, path) => look === 3 && path === '/pulls/7' && (g.stories[3].body += '\n- One more')]);
+  await Promise.all(
+    cases.map(async ([name, edit]) => {
+      let hit = false;
+      const { merge } = await runPolicy({ during: (...args) => { if (edit(...args)) hit = true; } });
+      assert.equal(merge, undefined, name);
+      if (name !== 'no story linked') assert.ok(hit, `${name}: the change was never made`);
     }),
   );
 });
