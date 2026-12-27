@@ -31,4 +31,15 @@ class GateApiIntegrationTest {
         .andExpect(jsonPath("$[0].name").value("Scope"))
         .andExpect(jsonPath("$[3].name").value("Production"));
   }
+
+  @Test
+  void findsGatesByAPartOfTheirName() throws Exception {
+    mvc.perform(get("/api/gates").param("name", "SEC"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(1))
+        .andExpect(jsonPath("$[0].name").value("Security and data"));
+    mvc.perform(get("/api/gates").param("name", "nothing like this"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.length()").value(0));
+  }
 }

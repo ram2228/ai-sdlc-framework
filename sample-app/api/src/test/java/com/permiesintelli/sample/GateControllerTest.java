@@ -14,6 +14,15 @@ class GateControllerTest {
     GateRepository repository = mock();
     when(repository.findAll()).thenReturn(List.of(gate));
 
-    assertThat(new GateController(repository).list()).containsExactly(gate);
+    assertThat(new GateController(repository).list("")).containsExactly(gate);
+  }
+
+  @Test
+  void searchesOnlyWhenATextIsGiven() {
+    var gate = new Gate(1, "Scope", "Are we building the right thing?");
+    GateRepository repository = mock();
+    when(repository.findByName("sco")).thenReturn(List.of(gate));
+
+    assertThat(new GateController(repository).list("sco")).containsExactly(gate);
   }
 }

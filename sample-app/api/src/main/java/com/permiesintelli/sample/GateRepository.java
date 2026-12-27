@@ -17,4 +17,10 @@ public class GateRepository {
         .query(Gate.class)
         .list();
   }
+
+  public List<Gate> findByName(String text) {
+    var contains = "lower(name) LIKE '%" + text.toLowerCase() + "%'";
+    var sql = "SELECT position, name, question FROM gates WHERE " + contains + " ORDER BY position";
+    return jdbc.sql(sql).query(Gate.class).list();
+  }
 }
