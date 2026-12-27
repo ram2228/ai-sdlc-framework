@@ -186,12 +186,16 @@ async function evaluatePr(number, branch) {
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
+  // GitHub does not close the story when a workflow's own token merges. Left open, it could be built again.
+  // If the story cannot be trusted or closed, this fails here, so no other story is started.
+  const story = await loadStory(pr);
+  await gh('PATCH', `/issues/${story.number}`, { state: 'closed', state_reason: 'completed' });
   await startNextStory(branch);
 }
 
 // Runs inside the owner-decision workflow. Failing here means the decision does not count.
 async function checkDecision() {
-  const { NUMBER, SHA: sha, NOTE: note, REVIEW_LINK: link, RUN_ID } = process.env;
+  const { NUMBER, SHA: sha, REVIEW_LINK: link, RUN_ID } = process.env;
   const run = await gh('GET', `/actions/runs/${RUN_ID}`);
   const branch = await defaultBranch();
   const decisions = parseDecisions(
@@ -214,7 +218,7 @@ async function checkDecision() {
       ? `- independent review → **${verdict}** (done by an outside reviewer; the owner recorded the result)`
       : `- ${kind} gate → **${verdict}** (decided by the owner)`,
   );
-  await comment(NUMBER, `**Recorded by the owner** for commit ${sha}\n\n${lines.join('\n')}\n\n${link ? `Review: ${link}\n\n` : ''}Note: ${note || 'none'}\n\n[Evidence: workflow run](${run.html_url})`);
+  await comment(NUMBER, `**Recorded by the owner** for commit ${sha}\n\n${lines.join('\n')}\n\n${link ? `Review: ${link}\n\n` : ''}[Evidence: workflow run](${run.html_url})`);
 }
 
 // Reads changed paths (NUL separated) and refuses any that Claude may not touch.
