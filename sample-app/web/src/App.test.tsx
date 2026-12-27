@@ -7,15 +7,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test('shows the gates from the API', async () => {
-  const gates = [{ position: 1, name: 'Scope', question: 'Are we building the right thing?' }];
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(gates)));
+const gate = (position: number) => ({ position, name: `Gate ${position}`, question: `Question ${position}?` });
+const respondWith = (response: () => Response) => vi.stubGlobal('fetch', vi.fn(async () => response()));
+
+test('shows the gates from the API and how many there are', async () => {
+  respondWith(() => Response.json([gate(1), gate(2), gate(3)]));
   render(<App />);
-  expect(await screen.findByText('Scope')).toBeTruthy();
+  expect(await screen.findByText('3 gates')).toBeTruthy();
+  expect(screen.getByText('Gate 2')).toBeTruthy();
 });
 
-test('says so when the API fails', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 500 })));
+test('uses the singular for one gate', async () => {
+  respondWith(() => Response.json([gate(1)]));
+  render(<App />);
+  expect(await screen.findByText('1 gate')).toBeTruthy();
+});
+
+test('shows no count while loading', () => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+  render(<App />);
+  expect(screen.getByText('Loading…')).toBeTruthy();
+  expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+});
+
+test('says so when the API fails, and shows no count', async () => {
+  respondWith(() => new Response(null, { status: 500 }));
   render(<App />);
   expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
+  expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
 });

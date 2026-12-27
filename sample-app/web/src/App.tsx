@@ -19,6 +19,7 @@ export function App() {
       <p>Automation does the work between them. A person decides at each one.</p>
       {failed && <p role="alert">The gates could not be loaded. Please try again.</p>}
       {!failed && !gates && <p>Loading…</p>}
+      {!failed && gates && <p>{gates.length === 1 ? '1 gate' : `${gates.length} gates`}</p>}
       <ol>
         {gates?.map((gate) => (
           <li key={gate.position}>
