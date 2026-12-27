@@ -31,7 +31,7 @@ export function classifyFile(path) {
 }
 
 // Database code can sit in any file, so the changed lines and the lines around them count too.
-// Calling an existing repository is not a new query, so that alone stays normal.
+// Calling an existing repository is not a new query, so that alone stays normal (see READS_DATA).
 const DATABASE_CODE = [
   /jdbc|EntityManager|CriteriaBuilder|DSLContext|MongoTemplate|@(Native)?Query\b|create(Native)?Query(Builder)?\s*\(/i,
   /\b(prisma|knex|sequelize|typeorm|mongoose|sqlalchemy|\w*dbContext)\b|\bDB::|::(query|where\w*)\s*\(/i,
@@ -172,12 +172,18 @@ const NOT_AUTOMATIC = [
 ];
 const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
 
+// Code that calls the database layer can return a record to the wrong person. Two reviews by the same
+// AI family can both miss that, so someone else must look. Tests are left out: page tests use "findBy..." too.
+const READS_DATA =
+  /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w*|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(/;
+
 export function canReviewAutomatically(files) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
+    if (!isTest(file.filename) && READS_DATA.test(file.patch)) return false;
     return !(file.status === 'removed' && isTest(file.filename));
   });
 }

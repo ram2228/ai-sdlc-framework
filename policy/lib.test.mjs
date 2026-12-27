@@ -266,6 +266,17 @@ test('automatic review is only for readable, low-risk changes', () => {
   for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
 });
 
+test('code that calls the database layer stays normal, but the automatic review cannot clear it', () => {
+  const service = (patch) => [changed('api/src/main/java/x/GateService.java', { patch })];
+  for (const patch of ['+ return gateRepository.findById(id).orElseThrow();', '+ return gates.findById(id);', '+ return gates.findAll();', '+ private final GateDao dao;', '     gates.findByName(\n+      name)']) {
+    assert.equal(classify(service(patch)), 'normal', patch);
+    assert.equal(canReviewAutomatically(service(patch)), false, patch);
+  }
+  assert.equal(canReviewAutomatically(service('+ return gate.name().trim();')), true);
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { patch: "+ await screen.findByText('Gate 1')" })]), true);
+  assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { patch: '+ gates.find((gate) => gate.position === 1)' })]), true);
+});
+
 test('one excluded file excludes the whole pull request', () => {
   assert.equal(canReviewAutomatically([changed('web/src/App.tsx'), changed('web/vite.config.ts')]), false);
 });
