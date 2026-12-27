@@ -94,3 +94,27 @@ test('says so when the API fails, and shows no count', async () => {
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
+
+test('shows only the gates whose name contains the text, in upper or lower case', async () => {
+  respondWith(() => Response.json([gate(1), gate(2), gate(3)]));
+  render(<App />);
+  const box = await screen.findByLabelText('Filter by name');
+  fireEvent.change(box, { target: { value: 'gATE 2' } });
+  expect(screen.getAllByRole('listitem')).toHaveLength(1);
+  expect(screen.getByText('Gate 2')).toBeTruthy();
+  expect(screen.getByText('3 gates')).toBeTruthy();
+
+  fireEvent.change(box, { target: { value: '' } });
+  expect(screen.getAllByRole('listitem')).toHaveLength(3);
+});
+
+test('says so when no gate matches the text', async () => {
+  respondWith(() => Response.json([gate(1), gate(2)]));
+  render(<App />);
+  const box = await screen.findByLabelText('Filter by name');
+  fireEvent.change(box, { target: { value: 'nothing' } });
+  expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  expect(screen.getByRole('status').textContent).toBe('No gate has this name.');
+  fireEvent.change(box, { target: { value: '' } });
+  expect(screen.queryByRole('status')).toBeNull();
+});

@@ -9,6 +9,7 @@ export function App() {
   const [failed, setFailed] = useState(false);
 
   const [attempt, setAttempt] = useState(0);
+  const [filter, setFilter] = useState(() => new URLSearchParams(window.location.search).get('filter') ?? '');
 
   useEffect(() => {
     fetch('/api/gates')
@@ -24,6 +25,13 @@ export function App() {
 
   // "Try again" disappears while loading, so give the focus to what replaces it. Never on the first load.
   const focusAfterRetry = attempt > 0 ? takeFocus : undefined;
+
+  const changeFilter = (text: string) => {
+    setFilter(text);
+    window.history.replaceState(null, '', text ? `?filter=${encodeURIComponent(text)}` : window.location.pathname);
+  };
+
+  const shown = gates?.filter((gate) => gate.name.toLowerCase().includes(filter.trim().toLowerCase()));
 
   return (
     <main>
@@ -43,8 +51,16 @@ export function App() {
           {gates.length === 0 ? 'There are no gates yet.' : gates.length === 1 ? '1 gate' : `${gates.length} gates`}
         </p>
       )}
+      {!failed && gates && gates.length > 0 && (
+        <p>
+          <label>
+            Filter by name <input type="text" value={filter} onChange={(event) => changeFilter(event.target.value)} />
+          </label>
+        </p>
+      )}
+      {!failed && gates && gates.length > 0 && shown?.length === 0 && <p role="status">No gate has this name.</p>}
       <ol>
-        {gates?.map((gate) => (
+        {shown?.map((gate) => (
           <li key={gate.position}>
             <strong>{gate.name}</strong>
             <span>{gate.question}</span>
