@@ -1,6 +1,6 @@
 {
   "ownerId": 8307490,
-  "maxFixAttempts": 2,
+  "maxFixAttempts": 3,
   "decisionWorkflow": "owner-decision.yml",
   "ciWorkflow": "ci.yml",
   "workWorkflow": "claude-work.yml",
