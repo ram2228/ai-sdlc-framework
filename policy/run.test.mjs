@@ -53,6 +53,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       if (path === '/pulls/7') return send(github.pr);
       if (path === '/pulls/7/files') return send(github.files);
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
+      if (/^\/commits\/\w+\/status$/.test(path)) return send({ statuses: github.statuses ?? [] });
       if (path === '/actions/runs/99/jobs') return send({ jobs: github.jobs });
       if (path === '/actions/runs/55') return send({ status: github.waits-- > 0 ? 'in_progress' : 'completed' });
       if (path.includes('owner-decision.yml')) return runs(github.decisions);
@@ -163,21 +164,41 @@ test('every required check is a job in the CI workflow', () => {
   for (const name of config.requiredChecks) assert.ok(ci.includes(`    name: ${name}\n`), name);
 });
 
-test('repeats the real check results only for a passed run that a workflow started on this commit', async () => {
-  const run = { id: 99, run_number: 1, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: SHA };
-  const passed = config.requiredChecks.map((name) => ({ name, head_sha: SHA, conclusion: 'success' }));
-  const reported = async (over, jobs = passed) => {
-    const { writes } = await runPolicy({ mode: 'shadow', change: (g) => { g.ciRuns = [{ ...run, ...over }]; g.jobs = jobs; } });
-    return writes.filter((w) => w.call === `POST /statuses/${SHA}` && w.body.context !== config.statusContext).map((w) => [w.body.context, w.body.state]);
-  };
-  assert.deepEqual(await reported({}), config.requiredChecks.map((name) => [name, 'success']));
-  for (const over of [{ event: 'pull_request' }, { conclusion: 'failure' }, { status: 'in_progress', conclusion: null }, { head_sha: 'c'.repeat(40) }]) {
-    assert.deepEqual(await reported(over), [], JSON.stringify(over));
-  }
+const ciRun = { id: 99, run_number: 1, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: SHA };
+const passedJobs = config.requiredChecks.map((name) => ({ name, head_sha: SHA, conclusion: 'success' }));
+
+// The states reported for the required checks, in order. before = the statuses that are already on the commit.
+async function reportedStates({ run = {}, jobs = passedJobs, before = [] } = {}) {
+  const change = (g) => Object.assign(g, { ciRuns: run && [{ ...ciRun, ...run }], jobs, statuses: before });
+  const { writes } = await runPolicy({ mode: 'shadow', change });
+  const reports = writes.filter((w) => w.call === `POST /statuses/${SHA}` && w.body.context !== config.statusContext);
+  assert.deepEqual(reports.map((w) => w.body.context), reports.length ? config.requiredChecks : []);
+  return reports.map((w) => w.body.state);
+}
+const all = (state) => config.requiredChecks.map(() => state);
+
+test('repeats the real result of every required check in a run that a workflow started', async () => {
+  assert.deepEqual(await reportedStates(), all('success'));
+  assert.deepEqual(await reportedStates({ run: { status: 'in_progress', conclusion: null } }), all('pending'));
   // A check that is missing, skipped, failed or from another commit is never reported as passed.
-  const [first, second, third, fourth] = passed;
-  const mixed = [first, { ...second, conclusion: 'skipped' }, { ...third, conclusion: 'failure' }, { ...fourth, head_sha: 'c'.repeat(40) }];
-  assert.deepEqual((await reported({}, mixed)).map(([, state]) => state), ['success', 'failure', 'failure', 'failure', 'failure']);
+  const [first, second, third, fourth] = passedJobs;
+  const jobs = [first, { ...second, conclusion: 'skipped' }, { ...third, conclusion: 'failure' }, { ...fourth, head_sha: 'c'.repeat(40) }];
+  assert.deepEqual(await reportedStates({ jobs }), ['success', 'failure', 'failure', 'failure', 'failure']);
+});
+
+test('reports nothing for an ordinary pull request run, because GitHub counts that itself', async () => {
+  for (const conclusion of ['success', 'failure']) assert.deepEqual(await reportedStates({ run: { event: 'pull_request', conclusion } }), []);
+});
+
+test('an old success never outlives a newer run', async () => {
+  const before = config.requiredChecks.map((context) => ({ context, state: 'success' }));
+  const failed = passedJobs.map((j) => ({ ...j, conclusion: 'failure' }));
+  for (const event of ['workflow_dispatch', 'pull_request']) {
+    assert.deepEqual(await reportedStates({ before, run: { event, status: 'in_progress', conclusion: null } }), all('pending'), event);
+    assert.deepEqual(await reportedStates({ before, run: { event, conclusion: 'failure' }, jobs: failed }), all('failure'), event);
+    assert.deepEqual(await reportedStates({ before, run: { event } }), all('success'), event);
+  }
+  assert.deepEqual(await reportedStates({ before, run: { conclusion: 'action_required' } }), all('pending'), 'only a held-back run');
 });
 
 test('nothing is closed without a merge', async () => {
