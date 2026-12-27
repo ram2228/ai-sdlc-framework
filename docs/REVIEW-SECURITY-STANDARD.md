@@ -1,16 +1,16 @@
 # Review and security standard
 
 ## Risk levels
-`policy/lib.mjs` sets the level from the files changed. The highest one wins.
+`policy/lib.mjs` sets the level from the files changed, and from signs of database code in the changed text. The highest one wins.
 
 | Level | Examples | Needed to merge |
 |---|---|---|
 | Routine | Ordinary documentation, styling | Checks + independent review |
 | Normal | Features and user interface | Checks + independent review |
-| High | Sign-in, permissions, personal data, database changes, dependencies, AI prompts, containers | Checks + independent review + security and data gate |
+| High | Sign-in, permissions, personal data, database changes and queries, dependencies, AI prompts, containers | Checks + independent review + security and data gate |
 | Critical | Workflows, approval rules, Claude's rules, secret files | Same as high. Claude cannot publish any critical change |
 
-File names cannot show every risk. If a change is riskier than its level, the reviewer answers **revise** and says which rule is missing.
+File names and text patterns cannot show every risk. If a change is riskier than its level, the reviewer answers **revise** and says which rule is missing.
 
 ## Independent review
 The reviewer reads the actual diff and check results, not only the author's summary, and answers:
@@ -30,7 +30,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
-- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, and removed tests. One such file excludes the whole pull request.
+- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, and removed tests. One such file excludes the whole pull request.
 - It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
 - The checks must still pass, and the owner can still say revise.
 

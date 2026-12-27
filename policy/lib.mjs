@@ -15,6 +15,7 @@ const RULES = [
   // High: identity, personal data, schema, dependencies and runtime set-up.
   ['high', /(auth|login|session|password|permission|role|privacy|consent|token|credential|secur|account|user|profile|upload)/i],
   ['high', /(^|\/)migrations?\/|\.sql$/i],
+  ['high', /(^|\/)(repositor(y|ies)|daos?|quer(y|ies))\/|(^|\/)([\w-]*(Repository|Repositories|Dao|DAO|Query|Queries)|[\w.-]*\b(repository|dao|query|queries))(Impl)?\.\w+$/],
   ['high', /(^|\/)(ai|prompts?)\//i],
   ['high', /(^|\/)(pom\.xml|package(-lock)?\.json|requirements.*\.txt)$/],
   ['high', /(^|\/)(Dockerfile[^/]*|compose[^/]*\.ya?ml|nginx[^/]*\.conf|application[^/]*\.(ya?ml|properties))$/],
@@ -29,12 +30,30 @@ export function classifyFile(path) {
   return risk;
 }
 
+// Database code can sit in any file, so the changed lines and the lines around them count too.
+// Calling an existing repository is not a new query, so that alone stays normal (see READS_DATA).
+const DATABASE_CODE = [
+  /jdbc|EntityManager|CriteriaBuilder|DSLContext|MongoTemplate|@(Native)?Query\b|create(Native)?Query(Builder)?\s*\(/i,
+  /\b(prisma|knex|sequelize|typeorm|mongoose|sqlalchemy|\w*dbContext)\b|\bDB::|::(query|where\w*)\s*\(/i,
+  /\$?(query|execute)Raw|\b(executeQuery|executeUpdate|rawQuery|whereRaw|selectRaw)\b|\b(cursor|cur|conn|connection|db|pool)\.(query|execute)\s*\(/i,
+  /\b(insert\s+into|delete\s+from|truncate\s+table)\b|\bupdate\s+\S+\s+set\b/i,
+  // In capitals this is SQL. Otherwise it must look like a list of columns, not like a sentence.
+  /\bSELECT\b.+\bFROM\b/,
+  /\bselect\s+(distinct\s+)?[^\s,]+(\s+as\s+\w+)?(\s*,\s*[^\s,]+(\s+as\s+\w+)?)*\s+from\b/i,
+];
+
+function classifyContent({ filename, patch, changes }) {
+  if (ROUTINE.test(filename)) return 'routine';
+  // GitHub leaves out the text of a very large change. What cannot be read is not proof of low risk.
+  if (patch === undefined) return changes > 0 ? 'high' : 'routine';
+  return DATABASE_CODE.some((rule) => rule.test(patch)) ? 'high' : 'routine';
+}
+
 export function classify(files) {
   // GitHub lists at most 3000 files; an empty or cut-off list is not proof of low risk.
   if (files.length === 0 || files.length >= 3000) return 'critical';
   return files
-    .flatMap((f) => [f.filename, f.previous_filename].filter(Boolean))
-    .map(classifyFile)
+    .flatMap((f) => [classifyContent(f), ...[f.filename, f.previous_filename].filter(Boolean).map(classifyFile)])
     .reduce((a, b) => (RISKS.indexOf(b) > RISKS.indexOf(a) ? b : a), 'routine');
 }
 
@@ -153,12 +172,18 @@ const NOT_AUTOMATIC = [
 ];
 const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
 
+// Code that calls the database layer can return a record to the wrong person. Two reviews by the same
+// AI family can both miss that, so someone else must look. Tests are left out: page tests use "findBy..." too.
+const READS_DATA =
+  /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w*|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(/;
+
 export function canReviewAutomatically(files) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
+    if (!isTest(file.filename) && READS_DATA.test(file.patch)) return false;
     return !(file.status === 'removed' && isTest(file.filename));
   });
 }
