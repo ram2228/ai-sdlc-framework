@@ -15,6 +15,7 @@ const RULES = [
   // High: identity, personal data, schema, dependencies and runtime set-up.
   ['high', /(auth|login|session|password|permission|role|privacy|consent|token|credential|secur|account|user|profile|upload)/i],
   ['high', /(^|\/)migrations?\/|\.sql$/i],
+  ['high', /(^|\/)(repositor(y|ies)|daos?|quer(y|ies))\/|(^|\/)([\w-]*(Repository|Repositories|Dao|DAO|Query|Queries)|[\w.-]*\b(repository|dao|query|queries))(Impl)?\.\w+$/],
   ['high', /(^|\/)(ai|prompts?)\//i],
   ['high', /(^|\/)(pom\.xml|package(-lock)?\.json|requirements.*\.txt)$/],
   ['high', /(^|\/)(Dockerfile[^/]*|compose[^/]*\.ya?ml|nginx[^/]*\.conf|application[^/]*\.(ya?ml|properties))$/],
@@ -29,12 +30,22 @@ export function classifyFile(path) {
   return risk;
 }
 
+// Database code can sit in any file, so the changed lines and the lines around them count too.
+const DATABASE_CODE =
+  /jdbc|EntityManager|@(Native)?Query\b|create(Native)?Query\s*\(|\b(insert\s+into|delete\s+from|truncate\s+table)\b|\bselect\b.+\bfrom\b|\bupdate\s+\S+\s+set\b/i;
+
+function classifyContent({ filename, patch, changes }) {
+  if (ROUTINE.test(filename)) return 'routine';
+  // GitHub leaves out the text of a very large change. What cannot be read is not proof of low risk.
+  if (patch === undefined) return changes > 0 ? 'high' : 'routine';
+  return DATABASE_CODE.test(patch) ? 'high' : 'routine';
+}
+
 export function classify(files) {
   // GitHub lists at most 3000 files; an empty or cut-off list is not proof of low risk.
   if (files.length === 0 || files.length >= 3000) return 'critical';
   return files
-    .flatMap((f) => [f.filename, f.previous_filename].filter(Boolean))
-    .map(classifyFile)
+    .flatMap((f) => [classifyContent(f), ...[f.filename, f.previous_filename].filter(Boolean).map(classifyFile)])
     .reduce((a, b) => (RISKS.indexOf(b) > RISKS.indexOf(a) ? b : a), 'routine');
 }
 

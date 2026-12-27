@@ -46,6 +46,13 @@ test('classifies files by risk', () => {
     'sample-app/api/src/main/java/x/UserController.java': 'high',
     'docs/privacy.md': 'high',
     'sample-app/api/src/main/resources/db/migration/V2__x.sql': 'high',
+    'sample-app/api/src/main/java/x/GateRepository.java': 'high',
+    'api/src/main/java/x/GateRepositoryImpl.java': 'high',
+    'api/src/main/java/x/GateDao.java': 'high',
+    'web/src/gate.repository.ts': 'high',
+    'web/src/queries/gates.ts': 'high',
+    'sample-app/api/src/main/java/x/GateController.java': 'normal',
+    'web/src/jquery.ts': 'normal',
     'sample-app/web/package.json': 'high',
     'sample-app/api/pom.xml': 'high',
     'sample-app/compose.yaml': 'high',
@@ -63,6 +70,20 @@ test('classifies files by risk', () => {
 test('a pull request takes its highest file risk, including the old name of a renamed file', () => {
   assert.equal(classify([file('README.md'), file('a/App.tsx')]), 'normal');
   assert.equal(classify([file('notes.md', '.github/workflows/ci.yml')]), 'critical');
+});
+
+test('database code is high risk in any file, also when only the lines around the change show it', () => {
+  const risk = (patch, filename = 'api/src/main/java/x/GateController.java', changes = 1) => classify([{ filename, patch, changes }]);
+  const database = [
+    '+    return jdbc.sql(text).list();', '+  @Query("from Gate")', '+  entityManager.createNativeQuery(text);', '+  "SELECT name FROM gates"',
+    '-  "select name from gates"', '+  "delete from gates"', '+  "INSERT INTO gates"', '+  "UPDATE gates SET name = 1"', '     jdbc.sql(\n+      text)',
+  ];
+  for (const patch of database) assert.equal(risk(patch), 'high', patch);
+  for (const patch of ['+    return gates.findAll();', '+  Select a gate', '+  setGates(list)']) assert.equal(risk(patch), 'normal', patch);
+  assert.equal(risk('+ How to select rows from a table', 'README.md'), 'routine');
+  assert.equal(risk(undefined), 'high');
+  assert.equal(risk(undefined, 'web/logo.png', 0), 'normal');
+  assert.equal(canReviewAutomatically([{ filename: 'x/GateController.java', status: 'modified', patch: '+ jdbc.sql(text)', changes: 1 }]), false);
 });
 
 test('an empty or cut-off file list is critical', () => {

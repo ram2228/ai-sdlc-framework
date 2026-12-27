@@ -1,16 +1,16 @@
 # Review and security standard
 
 ## Risk levels
-`policy/lib.mjs` sets the level from the files changed. The highest one wins.
+`policy/lib.mjs` sets the level from the files changed, and from signs of database code in the changed text. The highest one wins.
 
 | Level | Examples | Needed to merge |
 |---|---|---|
 | Routine | Ordinary documentation, styling | Checks + independent review |
 | Normal | Features and user interface | Checks + independent review |
-| High | Sign-in, permissions, personal data, database changes, dependencies, AI prompts, containers | Checks + independent review + security and data gate |
+| High | Sign-in, permissions, personal data, database changes and queries, dependencies, AI prompts, containers | Checks + independent review + security and data gate |
 | Critical | Workflows, approval rules, Claude's rules, secret files | Same as high. Claude cannot publish any critical change |
 
-File names cannot show every risk. If a change is riskier than its level, the reviewer answers **revise** and says which rule is missing.
+File names and text patterns cannot show every risk. If a change is riskier than its level, the reviewer answers **revise** and says which rule is missing.
 
 ## Independent review
 The reviewer reads the actual diff and check results, not only the author's summary, and answers:
