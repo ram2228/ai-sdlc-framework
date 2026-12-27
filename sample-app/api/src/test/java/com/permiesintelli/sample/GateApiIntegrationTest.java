@@ -31,4 +31,23 @@ class GateApiIntegrationTest {
         .andExpect(jsonPath("$[0].name").value("Scope"))
         .andExpect(jsonPath("$[3].name").value("Production"));
   }
+
+  @Test
+  void returnsOneGateByItsPosition() throws Exception {
+    mvc.perform(get("/api/gates/2"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.position").value(2))
+        .andExpect(jsonPath("$.name").value("Architecture"))
+        .andExpect(jsonPath("$.question").isNotEmpty());
+  }
+
+  @Test
+  void answersNotFoundForAPositionThatDoesNotExist() throws Exception {
+    mvc.perform(get("/api/gates/5")).andExpect(status().isNotFound());
+  }
+
+  @Test
+  void answersBadRequestWhenThePositionIsNotAWholeNumber() throws Exception {
+    mvc.perform(get("/api/gates/two")).andExpect(status().isBadRequest());
+  }
 }
