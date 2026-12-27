@@ -14,6 +14,7 @@ import {
   parseAutomaticReview,
   parseDecisions,
   pickNextStory,
+  NEEDS_INDEPENDENT,
   protectedPaths,
   storyFingerprint,
 } from './lib.mjs';
@@ -261,6 +262,7 @@ test('automatic review is only for readable, low-risk changes', () => {
     'pyproject.toml', 'requirements-dev.txt', 'yarn.lock', 'composer.json', 'go.mod', 'web/Dockerfile', 'compose.yaml', 'docker-compose.yml',
     'infra/main.ts', 'main.tf', 'deploy/run.ts', 'scripts/backup.sh', 'db/migration/V2.sql', 'src/db/schema.ts', 'db/seeds/users.ts',
     'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
+    'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'LICENSE',
     'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
   ];
   for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
@@ -272,6 +274,10 @@ test('code that calls the database layer stays normal, but the automatic review 
     assert.equal(classify(service(patch)), 'normal', patch);
     assert.equal(canReviewAutomatically(service(patch)), false, patch);
   }
+  for (const patch of ['+ return gates.findFirstByName(name);', '+ return client.gate.findFirst({ where: { id } });', '+ client.gate.findFirst(\n+   { where: { id } })']) {
+    assert.equal(canReviewAutomatically(service(patch)), false, patch);
+  }
+  assert.equal(canReviewAutomatically(service('+ return names.stream().filter(this::known).findFirst().orElseThrow();')), true);
   assert.equal(canReviewAutomatically(service('+ return gate.name().trim();')), true);
   assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { patch: "+ await screen.findByText('Gate 1')" })]), true);
   assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { patch: '+ gates.find((gate) => gate.position === 1)' })]), true);
@@ -288,7 +294,7 @@ test('binary, renamed-only, empty and test-removing changes are excluded', () =>
   assert.equal(canReviewAutomatically([changed('src/App.test.tsx', { status: 'removed' })]), false);
 });
 
-const REVIEW = { commit: SHA, verdict: 'approve', criteria: ['C1', 'C2'].map((id) => ({ id, met: true, evidence: 'App.tsx' })), blocking: [], notes: [] };
+const REVIEW = { commit: SHA, verdict: 'approve', criteria: ['C1', 'C2'].map((id) => ({ id, met: true, evidence: 'App.tsx' })), blocking: [], notes: [], sensitive: { answer: 'no', reason: 'It only changes the order of a public list.' } };
 const IDS = ['C1', 'C2'];
 const answer = (id, over = {}) => ({ id, met: true, evidence: 'x', ...over });
 const check = (over = {}, ids = IDS) => checkReview(JSON.stringify({ ...REVIEW, ...over }), SHA, ids);
@@ -309,6 +315,20 @@ test('anything else in a review counts as revise', () => {
   for (const text of ['', 'approve', '{}', 'null', `Looks good.\n${JSON.stringify(REVIEW)}`, JSON.stringify(REVIEW).slice(0, -5)]) {
     assert.notDeepEqual(checkReview(text, SHA, IDS), [], text);
   }
+});
+
+test('only a clear "no" with a reason lets a review count without an independent one', () => {
+  const reason = 'The new check decides which company can open a report.';
+  const never = [
+    { answer: 'yes', reason }, { answer: 'uncertain', reason }, { answer: 'NO', reason }, { answer: 'no ', reason }, { answer: false, reason }, { answer: '', reason },
+    { answer: ['no'], reason }, { reason }, { answer: 'no' }, { answer: 'no', reason: '' }, { answer: 'no', reason: '   ' }, { answer: 'no', reason: 'n/a' }, { answer: 'no', reason: ['x'.repeat(30)] },
+    { answer: 'no', reason, extra: 1 }, 'no', ['no', reason], null, true, {},
+  ];
+  for (const sensitive of never) assert.deepEqual(check({ sensitive }), [NEEDS_INDEPENDENT], JSON.stringify(sensitive));
+  const { sensitive: _, ...without } = REVIEW;
+  assert.notDeepEqual(checkReview(JSON.stringify(without), SHA, IDS), []);
+  assert.deepEqual(check({ sensitive: { answer: 'no', reason } }), []);
+  assert.equal(check({ sensitive: { answer: 'no', reason }, verdict: 'revise' }).length, 1, 'a "no" does not hide another problem');
 });
 
 test('an approval must answer every criterion once, and no others', () => {

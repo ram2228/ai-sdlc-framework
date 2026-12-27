@@ -170,19 +170,22 @@ const NOT_AUTOMATIC = [
   /(^|\/)(composer\.json|go\.(mod|sum)|Gemfile|Makefile|Procfile|tsconfig[^/]*\.json|[^/]*\.config\.\w+|\.[^/]+)$/i,
   /(crypt|cipher|hash|seed|schema)/i,
 ];
+// The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
+const TRIED = /\.(java|tsx?|css|md)$/;
 const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
 
 // Code that calls the database layer can return a record to the wrong person. Two reviews by the same
 // AI family can both miss that, so someone else must look. Tests are left out: page tests use "findBy..." too.
+// An empty findFirst() is an ordinary Java call on a list, so it is left out as well.
 const READS_DATA =
-  /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w*|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(/;
+  /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w+|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(|\.findFirst\s*\(\s*[^\s)]/;
 
 export function canReviewAutomatically(files) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // No patch text means the file is binary, too large, or only renamed.
-    if (!file.patch || paths.some((p) => NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
+    if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
     if (!isTest(file.filename) && READS_DATA.test(file.patch)) return false;
     return !(file.status === 'removed' && isTest(file.filename));
   });
@@ -217,6 +220,15 @@ export function acceptanceCriteria(body) {
   return items.map((text, i) => ({ id: `C${i + 1}`, text }));
 }
 
+// File names cannot show that a change decides who may see something, so the reviewer must say it.
+// Only a clear "no" with a reason counts. This catches honest doubt; it does not prove that a change is safe.
+export const NEEDS_INDEPENDENT = 'The change may affect access, the separation of companies or people, or private data. It needs an independent review.';
+
+function clearlyNotSensitive(sensitive) {
+  if (!sensitive || typeof sensitive !== 'object' || Object.keys(sensitive).sort().join() !== 'answer,reason') return false;
+  return sensitive.answer === 'no' && typeof sensitive.reason === 'string' && sensitive.reason.trim().length >= 20;
+}
+
 // Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.
 export function checkReview(text, sha, expected) {
   let review;
@@ -225,9 +237,9 @@ export function checkReview(text, sha, expected) {
   } catch {
     return ['The review is not valid JSON.'];
   }
-  const keys = ['blocking', 'commit', 'criteria', 'notes', 'verdict'];
+  const keys = ['blocking', 'commit', 'criteria', 'notes', 'sensitive', 'verdict'];
   if (!review || typeof review !== 'object' || Object.keys(review).sort().join() !== keys.join()) return ['The review has missing or extra fields.'];
-  const { blocking, commit, criteria, notes, verdict } = review;
+  const { blocking, commit, criteria, notes, sensitive, verdict } = review;
   if (![blocking, criteria, notes].every(Array.isArray)) return ['The review has a field of the wrong type.'];
   const problems = [];
   if (commit !== sha) problems.push('The review is for another commit.');
@@ -240,6 +252,7 @@ export function checkReview(text, sha, expected) {
   if (!criteria.every((c) => c?.met === true && typeof c.evidence === 'string' && c.evidence.trim())) problems.push('An acceptance criterion is not met, or has no evidence.');
   if (blocking.length) problems.push('The review lists blocking problems.');
   if (verdict !== 'approve') problems.push('The verdict is not "approve".');
+  if (!clearlyNotSensitive(sensitive)) problems.push(NEEDS_INDEPENDENT);
   return problems;
 }
 

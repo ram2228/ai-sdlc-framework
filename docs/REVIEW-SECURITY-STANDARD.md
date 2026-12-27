@@ -30,16 +30,18 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
-- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, and removed tests. One such file excludes the whole pull request.
+- It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, removed tests, and every file that is not Java, TypeScript, CSS or Markdown. One such file excludes the whole pull request.
 - It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
+- The reviewer must also say whether the change affects access, the separation of companies or people, or private data. Only a clear "no" with a reason counts. "Yes", "uncertain" or no answer means that an independent review is needed. The code in `policy/lib.mjs` enforces this. It catches honest doubt, but a wrong "no" is possible, so it is not a security boundary.
 - The checks must still pass, and the owner can still say revise.
 
-**Trial (now):** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count. To end the trial:
-1. The automatic and the independent review judge the same 10 eligible pull requests in a row.
-2. Every disagreement is written down. If the automatic review misses a real blocking problem, fix the cause and start again from zero.
-3. The owner approves the change from `shadow` to `active`, through the normal gates.
+**Now:** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count.
 
-**After the trial:** ChatGPT checks the automatically merged changes in batches. If it finds a blocking problem, go back to `shadow`.
+**Trials:** two rounds with 18 pull requests, judged separately by the automatic and the independent review. All 10 planted mistakes were found by both. Of 8 correct changes, the automatic review rejected one for missing tests. This says something about small and medium changes in **Java and TypeScript** only. Other kinds of files are left out until they have had their own trial.
+
+**To switch it on:** the owner approves the change from `shadow` to `active`, through the normal gates. If the automatic review is later found to have missed a real blocking problem, go back to `shadow`, fix the cause and run a new trial.
+
+**After that:** ChatGPT checks the automatically merged changes in batches, including the reasons given for every "no".
 
 ## Who can do what
 
