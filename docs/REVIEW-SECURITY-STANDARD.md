@@ -61,6 +61,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 | Claude approves its own work | Its job has a read-only token, and decisions count only from the owner's account |
 | A pull request changes the rules that judge it | The policy always runs from the default branch |
 | Code changes after approval | Decisions are tied to one full commit |
+| A filled-in form is sent by accident | The owner must type the verdict and the number. Without that, the run fails and does not count |
 | A merge while the owner is changing their mind | An unfinished newer decision blocks the merge |
 | A privileged workflow is started on another branch | The jobs refuse to run, decisions there do not count, and Claude's token is in an environment only `main` can use |
 | Project code steals Claude's token | No project code runs in the job that holds it. Claude has no command line there and can only open project files. The patch is searched for the token before it is saved |
@@ -70,7 +71,7 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 | A leaked secret | Secret scan on every change. No production secrets exist in this repository |
 
 ## Known limits
-- **Owner's login on a shared computer.** A local Claude session that can use the owner's saved GitHub login could start a decision. GitHub cannot tell the difference. `CLAUDE.md` forbids it, but that is a rule and not a lock. To close the gap, give local sessions a separate limited login.
+- **Owner's login on a shared computer.** A local Claude session that can use the owner's saved GitHub login could start a decision. GitHub cannot tell the difference. `CLAUDE.md` forbids it, but that is a rule and not a lock. To close the gap, give local sessions a separate limited login. In the same way, anyone who uses the owner's signed-in browser can decide in the owner's name. The typed confirmation stops accidents, not a person. Lock the computer.
 - **A person with write access** could push a branch with their own workflow. The environment protects Claude's token, but such a workflow could still set a false status. Today only the owner has write access. Review this before adding anyone.
 - **Claude's subscription token** is still present in the job that runs Claude Code, so a flaw in Claude Code itself could expose it. Use trusted stories and synthetic data only.
 - **The time between the last check and the merge** is very short but not zero. Before merging, the policy reads everything twice more and stops if any input has changed, but GitHub offers no way to lock all of it during the merge call. GitHub itself refuses a different commit. Any other change in that moment may come too late. Revert the pull request if that happens.

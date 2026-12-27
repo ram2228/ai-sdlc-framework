@@ -18,7 +18,7 @@ const stories = {
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
-async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false, after } = {}) {
+async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false, after, command = 'event', vars = {} } = {}) {
   const github = {
     pr: {
       number: 7, state: 'open', draft: false, body: 'Closes #3', labels: [], base: { ref: 'main', sha: 'b'.repeat(40) },
@@ -54,6 +54,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       if (path === '/pulls/7/files') return send(github.files);
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
       if (/^\/commits\/\w+\/status$/.test(path)) return send({ statuses: github.statuses ?? [] });
+      if (path === '/actions/runs/77') return send(github.thisRun);
       if (path === '/actions/runs/99/jobs') return send({ jobs: github.jobs });
       if (path === '/actions/runs/55') return send({ status: github.waits-- > 0 ? 'in_progress' : 'completed' });
       if (path.includes('owner-decision.yml')) return runs(github.decisions);
@@ -71,8 +72,8 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
     const config = JSON.parse(readFileSync(join(dir, 'config.json')));
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config, automaticReview: mode }));
     writeFileSync(join(dir, 'event.json'), JSON.stringify({ inputs: { number: '7', after } }));
-    const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json'), POLL_MS: '1' };
-    await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), 'event'], { env }, (e, out, err) => { error = e && err; return e && !mayFail ? fail(new Error(err)) : done(); }));
+    const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json'), POLL_MS: '1', ...vars };
+    await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), command], { env }, (e, out, err) => { error = e && err; return e && !mayFail ? fail(new Error(err)) : done(); }));
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -199,6 +200,26 @@ test('an old success never outlives a newer run', async () => {
     assert.deepEqual(await reportedStates({ before, run: { event } }), all('success'), event);
   }
   assert.deepEqual(await reportedStates({ before, run: { conclusion: 'action_required' } }), all('pending'), 'only a held-back run');
+});
+
+test('a decision counts only when the owner typed the verdict and the number', async () => {
+  const approve = decisionRun().display_title.replace('verdict=revise', 'verdict=approve');
+  const scope = approve.replace('review=true', 'review=false').replace('scope=false', 'scope=true').replace(/number=.*/, 'number=1 sha=-');
+  const record = async (title, vars) => {
+    const thisRun = decisionRun({ display_title: title, status: 'in_progress', conclusion: null });
+    const { writes, error } = await runPolicy({
+      command: 'check-decision', mayFail: true, change: () => {}, during: (g) => { g.thisRun = thisRun; },
+      vars: { RUN_ID: '77', SHA, REVIEW_LINK: 'https://chatgpt.com/c/1', ...vars },
+    });
+    return { recorded: !error, comments: writes.length };
+  };
+  for (const CONFIRM of ['APPROVE 7', ' approve  7 ']) assert.deepEqual(await record(approve, { NUMBER: '7', CONFIRM }), { recorded: true, comments: 1 }, CONFIRM);
+  for (const CONFIRM of [undefined, '', '7', 'APPROVE', 'APPROVE 8', 'APPROVE 77', 'REVISE 7', 'yes']) {
+    assert.deepEqual(await record(approve, { NUMBER: '7', CONFIRM }), { recorded: false, comments: 0 }, String(CONFIRM));
+  }
+  assert.equal((await record(approve.replace('verdict=approve', 'verdict=revise'), { NUMBER: '7', CONFIRM: 'REVISE 7' })).recorded, true);
+  assert.equal((await record(scope, { NUMBER: '1', SHA: '-', CONFIRM: 'APPROVE 1' })).recorded, true);
+  assert.equal((await record(scope, { NUMBER: '1', SHA: '-', CONFIRM: '' })).recorded, false);
 });
 
 test('nothing is closed without a merge', async () => {

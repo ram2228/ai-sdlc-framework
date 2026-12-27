@@ -29,7 +29,7 @@ Work is tracked with issues, labels and milestones. One story is in progress at 
 | Security and data | Who can see what, and what if it leaks? | For every high or critical pull request |
 | Production | Is it ready, and can we roll it back? | For every release |
 
-**To record a decision:** when checks pass, the pull request gets a comment that lists the decisions needed and the commit. Open the form linked there, tick what you are deciding, paste the commit and run it. One run can cover several decisions.
+**To record a decision:** when checks pass, the pull request gets a comment that lists the decisions needed and the commit. Open the form linked there, tick what you are deciding, paste the commit, type `APPROVE` or `REVISE` and the number in the last box, and run it. One run can cover several decisions. Claude may fill in the rest of the form, but never the last box, and only after the owner says they are ready.
 
 The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch, for the full commit. A label or a comment saying "approved" does nothing, and a new commit needs a new decision. While a newer decision is still being recorded, the pull request cannot merge.
 

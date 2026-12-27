@@ -5,6 +5,7 @@ import {
   canReviewAutomatically,
   checkReview,
   evaluate,
+  isConfirmed,
   isManifest,
   isReviewLink,
   nextFixStep,
@@ -146,7 +147,7 @@ async function askOwner(pr, { risk, missing, rejected }, ci) {
   const form = `https://github.com/${repo}/actions/workflows/${config.decisionWorkflow}`;
   await comment(
     pr.number,
-    `${marker}\n**Checks passed. Decisions needed:** ${missing.join(', ')} (risk: ${risk})\n\n[Open the form](${form}), choose *Run workflow*, and enter number \`${pr.number}\` and commit:\n\n\`\`\`\n${pr.head.sha}\n\`\`\``,
+    `${marker}\n**Checks passed. Decisions needed:** ${missing.join(', ')} (risk: ${risk})\n\n[Open the form](${form}), choose *Run workflow*, and enter number \`${pr.number}\` and commit:\n\n\`\`\`\n${pr.head.sha}\n\`\`\`\n\nIn the last box, type \`APPROVE ${pr.number}\` or \`REVISE ${pr.number}\` yourself. Without it, nothing is recorded.`,
   );
 }
 
@@ -218,7 +219,7 @@ async function evaluatePr(number, branch) {
 
 // Runs inside the owner-decision workflow. Failing here means the decision does not count.
 async function checkDecision() {
-  const { NUMBER, SHA: sha, REVIEW_LINK: link, RUN_ID } = process.env;
+  const { NUMBER, SHA: sha, REVIEW_LINK: link, CONFIRM: typed, RUN_ID } = process.env;
   const run = await gh('GET', `/actions/runs/${RUN_ID}`);
   const branch = await defaultBranch();
   const decisions = parseDecisions(
@@ -229,6 +230,9 @@ async function checkDecision() {
     throw new Error('Not recorded. Only the owner can decide, on the default branch. Tick at least one box. A pull request needs its full 40-character commit. Scope is recorded alone, with - as the commit.');
   }
   const { verdict } = decisions[0];
+  if (!isConfirmed(typed, verdict, decisions[0].number)) {
+    throw new Error(`Not recorded. In the last box, the owner must type: ${verdict.toUpperCase()} ${decisions[0].number}`);
+  }
   const kinds = decisions.map((d) => d.kind);
   if (kinds.includes('scope')) return console.log(`scope ${verdict} recorded for milestone ${NUMBER}`);
   if (kinds.includes('independent-review') && !isReviewLink(link)) {
