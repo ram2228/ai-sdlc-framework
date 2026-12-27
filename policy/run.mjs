@@ -62,13 +62,32 @@ async function loadAutomatic(branch, pr) {
   return { mode: config.automaticReview, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
-async function ciState(sha) {
+async function latestCi(sha) {
   const { workflow_runs: runs } = await gh('GET', `/actions/workflows/${config.ciWorkflow}/runs?head_sha=${sha}&per_page=20`);
   // GitHub holds back the run it starts itself for a pull request opened by a workflow ("action_required").
   // No check ran in it, so it says nothing about the code.
   const newest = runs.filter((r) => r.conclusion !== 'action_required').sort((a, b) => b.run_number - a.run_number)[0];
-  if (!newest || newest.status !== 'completed') return 'pending';
-  return newest.conclusion === 'success' ? 'success' : 'failure';
+  if (!newest || newest.status !== 'completed') return { state: 'pending', run: newest };
+  return { state: newest.conclusion === 'success' ? 'success' : 'failure', run: newest };
+}
+
+// GitHub does not count checks from a run that a workflow started ("workflow_dispatch") towards the merge rules.
+// This repeats the real result of every required check in the newest run as a commit status, which does count.
+// Statuses stay on a commit, so once reported they are kept in step with every newer run, whatever started it.
+async function reportChecks(sha, { state, run }) {
+  const { statuses } = await gh('GET', `/commits/${sha}/status?per_page=100`);
+  const reported = statuses.some((s) => config.requiredChecks.includes(s.context));
+  if (!reported && run?.event !== 'workflow_dispatch') return;
+  const jobs = state === 'pending' ? [] : await list(`/actions/runs/${run.id}/jobs?filter=latest`, 'jobs');
+  for (const name of config.requiredChecks) {
+    const passed = jobs.some((j) => j.name === name && j.head_sha === sha && j.conclusion === 'success');
+    await gh('POST', `/statuses/${sha}`, {
+      state: state === 'pending' ? 'pending' : passed ? 'success' : 'failure',
+      context: name,
+      description: state === 'pending' ? 'Waiting for the newest CI run' : `${passed ? 'Passed' : 'Did not pass'} in CI run ${run.run_number}`,
+      target_url: run?.html_url,
+    });
+  }
 }
 
 async function requestFix(pr, reason, branch) {
@@ -136,12 +155,14 @@ async function assess(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
   if (pr.state !== 'open' || pr.base.ref !== branch) return null;
   const sha = pr.head.sha;
-  const [files, decisions, ci, automatic] = await Promise.all([
+  const [files, decisions, checks, automatic] = await Promise.all([
     list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)),
     loadDecisions(branch),
-    ciState(sha),
+    latestCi(sha),
     loadAutomatic(branch, pr),
   ]);
+  const ci = checks.state;
+  await reportChecks(sha, checks);
   const result = evaluate({ number, sha, files, decisions, automatic });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ') || 'a decision that is being recorded';
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
