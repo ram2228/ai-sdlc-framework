@@ -32,6 +32,10 @@ on:
         required: true
       review_link:
         description: Link to the review
+      # Only the owner types this. It keeps a filled-in form from being sent by one stray click.
+      confirm:
+        description: Type APPROVE or REVISE and the number
+        required: true
 permissions:
   contents: read
   actions: read
@@ -52,3 +56,4 @@ jobs:
           NUMBER: ${{ inputs.number }}
           SHA: ${{ inputs.sha }}
           REVIEW_LINK: ${{ inputs.review_link }}
+          CONFIRM: ${{ inputs.confirm }}

@@ -242,6 +242,11 @@ export function nextFixStep({ attempts, maxFixAttempts }) {
   return attempts >= maxFixAttempts ? 'stop' : 'fix';
 }
 
+// The owner types the verdict and the number by hand, so a stray click on a filled-in form decides nothing.
+export function isConfirmed(text, verdict, number) {
+  return String(text ?? '').trim().replace(/\s+/g, ' ').toUpperCase() === `${verdict} ${number}`.toUpperCase();
+}
+
 export function pickNextStory(issues, trustedAuthors) {
   return (
     issues

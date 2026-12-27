@@ -8,7 +8,7 @@ Read this before every task. The process is in `docs/DELIVERY-PROCESS.md`. Risk 
 
 ## What you must never do
 - Change `.github/`, `policy/`, this file, or the two standards documents. If the task needs that, stop and say so.
-- Approve, merge, release or deploy. You also may not record a decision for the owner, even if you have access to a login that could.
+- Approve, merge, release or deploy. You also may not record a decision for the owner, even if you have access to a login that could. Never type the confirmation in the decision form.
 - Weaken, skip or delete a test or check to make it pass.
 - Use real customer data, or write a secret into a file, log or message. Use synthetic data only.
 - Call a paid service, or add a dependency the story does not need.
