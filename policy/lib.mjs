@@ -40,20 +40,62 @@ export function classify(files) {
 // Claude may never publish a change to a critical file.
 export const protectedPaths = (paths) => paths.filter((path) => classifyFile(path) === 'critical');
 
-const depNames = (patch, sign) => {
-  const lines = patch.split('\n').filter((l) => l.startsWith(sign));
-  return new Set(lines.flatMap((l) => l.match(/<artifactId>[^<]+|"(@?[a-z][\w./-]*)"\s*:\s*"[~^<>=]?\d/i)?.slice(0, 1) ?? []).map((m) => m.replace(/"\s*:.*$/, '')));
-};
+const MANIFEST = /(^|\/)(pom\.xml|package\.json|requirements[^/]*\.txt)$/;
+export const isManifest = (path) => MANIFEST.test(path);
+
+const PLAIN_VERSION = /^[\^~]?\d+(\.\d+){0,2}(-[\w.]+)?$/;
+
+// Everything a manifest pulls in, as comparable names. Plain version numbers are left out,
+// so an update is not a change. Any other source (git, URL, alias, tag) is part of the name.
+export function dependencies(path, text) {
+  if (path.endsWith('.json')) {
+    const json = JSON.parse(text || '{}');
+    const { name, version, description, private: _p, type, scripts, ...rest } = json;
+    const out = [];
+    const walk = (value, trail) => {
+      if (value && typeof value === 'object') Object.entries(value).forEach(([k, v]) => walk(v, `${trail}/${k}`));
+      else out.push(PLAIN_VERSION.test(value) ? trail : `${trail}=${value}`);
+    };
+    walk(rest, '');
+    return out;
+  }
+  if (path.endsWith('.xml')) {
+    const xml = text.replace(/<!--[\s\S]*?-->/g, '');
+    const values = (tag) => [...xml.matchAll(new RegExp(`<${tag}>\\s*([^<]*?)\\s*</${tag}>`, 'g'))].map((m) => `${tag}=${m[1]}`);
+    const pairs = [...xml.matchAll(/<groupId>\s*([^<]*?)\s*<\/groupId>\s*<artifactId>\s*([^<]*?)\s*<\/artifactId>/g)];
+    return [...pairs.map((m) => `${m[1]}:${m[2]}`), ...['groupId', 'artifactId', 'module', 'url', 'systemPath'].flatMap(values)];
+  }
+  return text
+    .split('\n')
+    .map((l) => l.replace(/(^|\s)#.*$/, '').trim())
+    .filter(Boolean)
+    .map((l) => l.replace(/\s*(==|>=|<=|~=|<|>)\s*[\w.*]+(\s*,\s*(==|>=|<=|~=|!=|<|>)\s*[\w.*]+)*$/, ''));
+}
 
 // New services, containers, frameworks and libraries are design decisions. Version updates are not.
+// Manifests need their full text before and after. Without it, or if it cannot be read, assume a new library.
 export function changesArchitecture(files) {
-  return files.some(({ filename, patch }) => {
+  return files.some(({ filename, before, after }) => {
     if (/(^|\/)(Dockerfile[^/]*|compose[^/]*\.ya?ml)$/.test(filename)) return true;
-    if (!/(^|\/)(pom\.xml|package\.json|requirements[^/]*\.txt)$/.test(filename)) return false;
-    if (!patch || filename.endsWith('.txt')) return true;
-    const before = depNames(patch, '-');
-    return [...depNames(patch, '+')].some((name) => !before.has(name));
+    if (!isManifest(filename)) return false;
+    if (before === undefined || after === undefined) return true;
+    try {
+      const known = new Set(dependencies(filename, before));
+      // A property could hide a changed name, so a name built from one always needs a decision.
+      return dependencies(filename, after).some((name) => !known.has(name) || /^[^=]*\$\{|^(groupId|artifactId)=.*\$\{/.test(name));
+    } catch {
+      return true;
+    }
   });
+}
+
+export function isReviewLink(link) {
+  try {
+    const url = new URL(link);
+    return url.protocol === 'https:' && url.hostname.includes('.') && url.pathname.length > 1 && !/\s/.test(link);
+  } catch {
+    return false;
+  }
 }
 
 export const PR_KINDS = ['independent-review', 'architecture', 'security-data', 'production'];

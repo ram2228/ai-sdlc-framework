@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { changesArchitecture, classify, classifyFile, evaluate, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
+import { changesArchitecture, classify, classifyFile, evaluate, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
 
 const OWNER = 1;
 const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
@@ -110,19 +110,54 @@ test('a pending gate blocks even when that gate is not required', () => {
   assert.equal(evaluate({ number: 7, sha: SHA, files: [file('a/App.tsx')], decisions }).allowed, false);
 });
 
-test('new services and libraries need the architecture gate, version updates do not', () => {
-  const pom = (patch) => [{ filename: 'api/pom.xml', patch }];
-  const npm = (patch) => [{ filename: 'web/package.json', patch }];
+test('new npm libraries need the architecture gate, however their version is written', () => {
+  const pkg = (deps, extra = {}) => JSON.stringify({ name: 'x', scripts: { a: 'b' }, dependencies: deps, ...extra });
+  const change = (before, after) => changesArchitecture([{ filename: 'web/package.json', before, after }]);
+  const base = pkg({ react: '^19.0.0' });
+  for (const spec of ['^1.0.0', 'latest', '*', 'workspace:*', 'npm:other@1', 'git+https://x.y/z.git', 'github:a/b', 'file:../z']) {
+    assert.equal(change(base, pkg({ react: '^19.0.0', 'new-lib': spec })), true, spec);
+  }
+  assert.equal(change(base, pkg({ react: 'github:someone/react' })), true, 'same name from another source');
+  assert.equal(change(base, pkg({ react: '^19.0.0' }, { overrides: { a: '1.0.0' } })), true, 'override');
+  assert.equal(change(base, pkg({ react: '^20.1.0' })), false, 'version update');
+  assert.equal(change(base, base.replace('"b"', '"c"')), false, 'script change');
+  assert.equal(change(base, '{ broken'), true, 'unreadable');
+});
+
+test('new Maven libraries are compared by group and artifact', () => {
+  const dep = (group, artifact, version = '1') => `<dependency><groupId>${group}</groupId>\n<artifactId>${artifact}</artifactId><version>${version}</version></dependency>`;
+  const change = (before, after) => changesArchitecture([{ filename: 'api/pom.xml', before, after }]);
+  const base = dep('org.a', 'one') + dep('org.b', 'two');
+  assert.equal(change(base, base + dep('org.a', 'three')), true, 'new artifact');
+  assert.equal(change(base, dep('org.evil', 'one') + dep('org.b', 'two')), true, 'same artifact, new group');
+  assert.equal(change(base, base + dep('org.b', 'one')), true, 'known names in a new pair');
+  assert.equal(change(base, base + '<repository><url>https://x.y</url></repository>'), true, 'new repository');
+  assert.equal(change(base, base + dep('${g}', 'one')), true, 'name hidden in a property');
+  assert.equal(change(base, dep('org.a', 'one', '2') + dep('org.b', 'two')), false, 'version update');
+});
+
+test('new Python libraries need the gate, version updates do not', () => {
+  const change = (before, after) => changesArchitecture([{ filename: 'requirements.txt', before, after }]);
+  assert.equal(change('fastapi==1.0\n', 'fastapi==1.1\n'), false);
+  assert.equal(change('fastapi==1.0\n', 'fastapi==1.0\nhttpx>=0.2,<1\n'), true);
+  assert.equal(change('fastapi==1.0\n', 'fastapi @ https://x.y/z.zip\n'), true);
+});
+
+test('containers need the architecture gate, and so does a manifest that could not be read', () => {
   assert.equal(changesArchitecture([file('sample-app/compose.yaml')]), true);
-  assert.equal(changesArchitecture(pom('+<artifactId>spring-kafka</artifactId>')), true);
-  assert.equal(changesArchitecture(pom('-<version>1</version>\n+<version>2</version>')), false);
-  assert.equal(changesArchitecture(npm('+    "@scope/new-lib": "^1.0.0",')), true);
-  assert.equal(changesArchitecture(npm('-    "react": "^19.0.0",\n+    "react": "^20.0.0",')), false);
-  assert.equal(changesArchitecture(npm(undefined)), true);
+  assert.equal(changesArchitecture([file('web/package.json')]), true);
   assert.equal(changesArchitecture([file('a/App.tsx')]), false);
-  const compose = { number: 7, sha: SHA, files: [file('compose.yaml')] };
   const decisions = [decision('independent-review'), decision('security-data')];
-  assert.deepEqual(evaluate({ ...compose, decisions }).missing, ['architecture']);
+  assert.deepEqual(evaluate({ number: 7, sha: SHA, files: [file('compose.yaml')], decisions }).missing, ['architecture']);
+});
+
+test('an independent review needs a real link', () => {
+  assert.equal(isReviewLink('https://chatgpt.com/c/123'), true);
+  for (const bad of ['', undefined, 'reviewed', 'http://a.b/c', 'https://a.b', 'https://localhost/x', 'https://a.b/c d']) {
+    assert.equal(isReviewLink(bad), false, String(bad));
+  }
+  const run = readFileSync(new URL('./run.mjs', import.meta.url), 'utf8');
+  assert.match(run, /kinds\.includes\('independent-review'\) && !isReviewLink\(link\)/);
 });
 
 test('Claude cannot publish a change to any control file', () => {

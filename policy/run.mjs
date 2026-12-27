@@ -1,6 +1,6 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
 import { readFileSync } from 'node:fs';
-import { evaluate, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
+import { evaluate, isManifest, isReviewLink, nextFixStep, parseDecisions, pickNextStory, protectedPaths } from './lib.mjs';
 
 const config = JSON.parse(readFileSync(new URL('./config.json', import.meta.url)));
 const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_API_URL: api = 'https://api.github.com' } = process.env;
@@ -77,6 +77,23 @@ async function startNextStory(branch) {
   console.log('No approved story is waiting.');
 }
 
+async function readFile(path, ref) {
+  const url = `/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`;
+  return Buffer.from((await gh('GET', url)).content, 'base64').toString('utf8');
+}
+
+// Adds the full text of dependency manifests, before and after, so new libraries can be found.
+async function withManifests(files, pr) {
+  const { merge_base_commit: base } = await gh('GET', `/compare/${pr.base.sha}...${pr.head.sha}`);
+  return Promise.all(
+    files.map(async (file) => {
+      if (!isManifest(file.filename) || file.status === 'removed') return file.status === 'removed' ? { ...file, before: '', after: '' } : file;
+      const before = file.status === 'modified' ? await readFile(file.filename, base.sha) : '';
+      return { ...file, before, after: await readFile(file.filename, pr.head.sha) };
+    }),
+  );
+}
+
 // One comment per commit, with everything the owner needs to fill in the form.
 async function askOwner(pr, { risk, missing, rejected }, ci) {
   if (ci !== 'success' || !missing.length || rejected.length) return;
@@ -94,7 +111,7 @@ async function evaluatePr(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
   if (pr.state !== 'open' || pr.base.ref !== branch) return;
   const sha = pr.head.sha;
-  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`), loadDecisions(branch), ciState(sha)]);
+  const [files, decisions, ci] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha)]);
   const result = evaluate({ number, sha, files, decisions });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
@@ -122,7 +139,7 @@ async function evaluatePr(number, branch) {
 
 // Runs inside the owner-decision workflow. Failing here means the decision does not count.
 async function checkDecision() {
-  const { NUMBER, SHA: sha, NOTE: note, RUN_ID } = process.env;
+  const { NUMBER, SHA: sha, NOTE: note, REVIEW_LINK: link, RUN_ID } = process.env;
   const run = await gh('GET', `/actions/runs/${RUN_ID}`);
   const branch = await defaultBranch();
   const decisions = parseDecisions(
@@ -135,6 +152,9 @@ async function checkDecision() {
   const { verdict } = decisions[0];
   const kinds = decisions.map((d) => d.kind);
   if (kinds.includes('scope')) return console.log(`scope ${verdict} recorded for milestone ${NUMBER}`);
+  if (kinds.includes('independent-review') && !isReviewLink(link)) {
+    throw new Error('Not recorded. The independent review needs an https link to the review itself.');
+  }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
   if (pr.head.sha !== sha) throw new Error(`PR #${NUMBER} is now at ${pr.head.sha}. Review that commit first.`);
   const lines = kinds.map((kind) =>
@@ -142,7 +162,7 @@ async function checkDecision() {
       ? `- independent review → **${verdict}** (done by an outside reviewer; the owner recorded the result)`
       : `- ${kind} gate → **${verdict}** (decided by the owner)`,
   );
-  await comment(NUMBER, `**Recorded by the owner** for commit ${sha}\n\n${lines.join('\n')}\n\nNote: ${note || 'none'}\n\n[Evidence: workflow run](${run.html_url})`);
+  await comment(NUMBER, `**Recorded by the owner** for commit ${sha}\n\n${lines.join('\n')}\n\n${link ? `Review: ${link}\n\n` : ''}Note: ${note || 'none'}\n\n[Evidence: workflow run](${run.html_url})`);
 }
 
 // Reads changed paths (NUL separated) and refuses any that Claude may not touch.

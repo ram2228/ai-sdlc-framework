@@ -32,7 +32,7 @@ Work is tracked with issues, labels and milestones. One story is in progress at 
 
 The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch, for the full commit. A label or a comment saying "approved" does nothing, and a new commit needs a new decision. While a newer decision is still being recorded, the pull request cannot merge.
 
-The independent review is done by someone other than the owner. The owner records its result and links to it. That is not the owner's own review.
+The independent review is done by someone other than the owner. The owner records its result with a link to the review, and it does not count without one. That is not the owner's own review.
 
 What is enforced today:
 - Independent review blocks every merge.
