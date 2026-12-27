@@ -129,13 +129,19 @@ async function askOwner(pr, { risk, missing, rejected }, ci) {
   );
 }
 
-async function evaluatePr(number, branch) {
+// Loads everything fresh from GitHub, judges it and posts the status. Returns null if there is nothing to judge.
+async function assess(number, branch) {
   const pr = await gh('GET', `/pulls/${number}`);
-  if (pr.state !== 'open' || pr.base.ref !== branch) return;
+  if (pr.state !== 'open' || pr.base.ref !== branch) return null;
   const sha = pr.head.sha;
-  const [files, decisions, ci, automatic] = await Promise.all([list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)), loadDecisions(branch), ciState(sha), loadAutomatic(branch, pr)]);
+  const [files, decisions, ci, automatic] = await Promise.all([
+    list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)),
+    loadDecisions(branch),
+    ciState(sha),
+    loadAutomatic(branch, pr),
+  ]);
   const result = evaluate({ number, sha, files, decisions, automatic });
-  const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ');
+  const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ') || 'a decision that is being recorded';
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
   await gh('POST', `/statuses/${sha}`, {
     state: result.allowed ? 'success' : result.rejected.length ? 'failure' : 'pending',
@@ -143,7 +149,14 @@ async function evaluatePr(number, branch) {
     description: description.slice(0, 140),
   });
   console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
+  const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
+  return { pr, sha, result, ci, automatic, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
+}
 
+async function evaluatePr(number, branch) {
+  const first = await assess(number, branch);
+  if (!first) return;
+  const { pr, sha, result, ci, automatic } = first;
   const sameRepo = pr.head.repo?.full_name === repo;
   if (automatic.mode !== 'off' && automatic.story && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
     await dispatch(config.reviewWorkflow, branch, { number: String(number), sha, story: automatic.story });
@@ -157,9 +170,11 @@ async function evaluatePr(number, branch) {
   if (byClaude && (ci === 'failure' || result.rejected.length)) {
     return requestFix(pr, ci === 'failure' ? 'checks failed' : 'review said revise', branch);
   }
-  if (!byClaude || pr.draft || ci !== 'success' || !result.allowed) return;
-  // Look again just before merging, in case the owner started a new decision meanwhile.
-  if (!evaluate({ number, sha, files, decisions: await loadDecisions(branch), automatic: await loadAutomatic(branch, pr) }).allowed) return;
+  if (!first.mayMerge) return;
+  // Judge again from scratch just before merging: the commit, the linked story, its text,
+  // the files or a decision may have changed since the first look.
+  const last = await assess(number, branch);
+  if (!last?.mayMerge || last.sha !== sha) return console.log(`#${number} changed. Not merged.`);
   await gh('PUT', `/pulls/${number}/merge`, { sha, merge_method: 'squash' });
   console.log(`Merged #${number}`);
   await dispatch(config.ciWorkflow, branch, {});
