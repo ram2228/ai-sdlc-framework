@@ -677,9 +677,9 @@ test('the reviewer gets exactly these texts and nothing else', () => {
   assert.doesNotMatch(read('policy/run.mjs'), /docs\/|HISTORY/);
 });
 
-test('the prompt and the standard share one rule for test gaps', () => {
+test('the prompt and the standard share one rule for what blocks', () => {
   const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-  const name = 'When a mistake or a test gap blocks';
+  const name = 'What blocks and what is a note';
   assert.match(read('docs/REVIEW-SECURITY-STANDARD.md'), new RegExp(`^### ${name}$`, 'm'));
   assert.ok(read('policy/review-prompt.md').includes(name) && read('CLAUDE.md').includes(name));
 });

@@ -17,7 +17,7 @@ Read this before every task. The process is in `docs/DELIVERY-PROCESS.md`. Risk 
 ## How to work
 1. Read the story's acceptance criteria. If one is unclear and there is no safe default, stop and explain what is unclear.
 2. Look for existing code that does something similar, and match it.
-3. Make the smallest change that meets the criteria, with tests that fail without it. For every criterion, the tests must also pass the rule "When a mistake or a test gap blocks" in `docs/REVIEW-SECURITY-STANDARD.md`.
+3. Make the smallest change that meets the criteria, with tests that fail without it. The tests must meet the three facts under "What blocks and what is a note" in `docs/REVIEW-SECURITY-STANDARD.md`. Aim higher than that: the reviewer no longer blocks other test gaps, so check yourself that a test fails when a step is left out, a limit is moved by one, or something is not updated.
 4. Run the checks if you can. In the automated job you cannot run commands: CI runs them, and failures come back to you as a new task. Say plainly that you have not run them.
    - API: `mvn verify` in `sample-app/api`
    - Web: `npm ci`, then `npm run lint`, `npm run coverage` and `npm run build` in `sample-app/web`
