@@ -18,31 +18,32 @@ The reviewer reads the actual diff and check results, not only the author's summ
 1. Does it meet every acceptance criterion, and nothing extra?
 2. Can anyone see or change data they should not?
 3. Is outside input validated? Could it reach a query, command, page or AI prompt unsafely?
-4. Would the tests fail if a criterion broke, by the rule below? Were any weakened?
+4. Do the tests meet the three points below? Were any weakened?
 5. Is personal data collected, logged or sent anywhere new?
 6. Does it break the agreed architecture?
 7. Can it be undone?
 
 The answer is **approve** or **revise**, for one exact commit.
 
-### When a mistake or a test gap blocks
-**A mistake in the code** blocks when an input or action that the story allows gives a result that breaks a criterion. It does not matter how rare that case is.
+### What blocks and what is a note
+**These block:**
 
-**A test gap** blocks when all of these are true:
+- **A mistake in the code:** an input or action that the story allows gives a result that breaks a criterion. It does not matter how rare that case is, or whether a test notices it. Whoever reports it names the input or action, what happens, and what the story asks for.
+- **Something unsafe:** for example data shown to the wrong person, or outside input used without a check.
+- **Something extra** in the code that the story did not ask for and that a user would notice.
+- **One of three facts about the tests:**
+  1. A criterion has no test at all that checks its result.
+  2. A value that the page gives has only one value in all the tests together, so a fixed value could go unnoticed. This means texts, numbers, yes/no values and lists, not functions. Two lists are different as soon as their content is different. If the story itself fixes the value, one is enough.
+  3. An existing test or check was removed or made weaker, and the story did not ask for that.
 
-1. A criterion of the story clearly asks for the behaviour.
-2. There is a small and realistic wrong version of the changed code that breaks it: a condition or limit is wrong, missing or added, a step is missing or swapped, something is not updated, the order is wrong, or a value that the page gives is replaced by a fixed one.
-3. The story allows the input or action that shows the difference.
-4. All tests in the change would still pass.
-5. A user would notice the difference. How the code works inside does not matter.
+**These are notes and do not block:**
 
-Whoever reports a test gap names the criterion, the exact wrong version, the input or action, and the right and the wrong result. Without all of these, or when it is not clear that the wrong version is realistic, it is a note and does not block.
+- Any other gap in the tests, for example a limit or a step that no test reaches. This also holds when someone can describe a wrong version of the code that all tests would accept. There is always one more such version, so it cannot decide. The code that is really there decides.
+- How special characters and writing systems behave, such as emoji or letters with unusual capitals, unless the story speaks about them.
+- Inputs that the story rules out, and what only a test can do but not a person in a real browser.
+- Style, and how the code works inside.
 
-- A value or list that the page gives can be different on another page. So the tests need at least two different ones, or a fixed value could go unnoticed. If the story itself fixes the value, one is enough.
-- A wrong version changes, removes or adds a condition or step in the logic that the change already has. For example, an extra condition that hides a button in a case where the story wants it. Imagined new features or attributes that the change does not have do not count, because there is no end to them. The exception: the criterion itself says that something must not be there, for example "only", "nothing else" or "no button".
-- Something extra that really is in the code is not a test gap. It is judged as code: it blocks when it breaks a criterion or goes beyond the story.
-- Judge what a person can do in a real browser, not only what a test can trigger.
-- Inputs that the story rules out do not count.
+The price of this rule: a change with correct code and weak tests can pass, and a later change could then break that code without a test noticing.
 
 ## Automatic first-pass review
 A second Claude job reviews low-risk changes. It has no tools, starts fresh, and sees only the story, the rules from `main` and the complete change. A job without AI then checks its answer.
