@@ -8,6 +8,8 @@ import {
   isConfirmed,
   isManifest,
   isReviewLink,
+  isSmall,
+  needsText,
   nextFixStep,
   parseAutomaticReview,
   parseDecisions,
@@ -128,10 +130,13 @@ async function readFile(path, ref) {
 }
 
 // Adds the full text of dependency manifests, before and after, so new libraries can be found.
-async function withManifests(files, pr) {
+// Small changes also get the full text of their code files, to see what the code is about.
+async function withText(files, pr) {
+  const small = isSmall(files);
   const { merge_base_commit: base } = await gh('GET', `/compare/${pr.base.sha}...${pr.head.sha}`);
   return Promise.all(
     files.map(async (file) => {
+      if (small && needsText(file)) return { ...file, text: await readFile(file.filename, pr.head.sha) };
       if (!isManifest(file.filename) || file.status === 'removed') return file.status === 'removed' ? { ...file, before: '', after: '' } : file;
       const before = file.status === 'modified' ? await readFile(file.filename, base.sha) : '';
       return { ...file, before, after: await readFile(file.filename, pr.head.sha) };
@@ -158,7 +163,7 @@ async function assess(number, branch) {
   if (pr.state !== 'open' || pr.base.ref !== branch) return null;
   const sha = pr.head.sha;
   const [files, decisions, checks, automatic] = await Promise.all([
-    list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)),
+    list(`/pulls/${number}/files`).then((f) => withText(f, pr)),
     loadDecisions(branch),
     latestCi(sha),
     loadAutomatic(branch, pr),
@@ -283,7 +288,7 @@ async function checkAutomaticReview() {
     // An absent review is handled below as invalid.
   }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
-  const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
+  const files = await withText(await list(`/pulls/${NUMBER}/files`), pr);
   const story = await loadStory(pr);
   const problems = checkReview(text, sha, story.criteria.map((c) => c.id));
   if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');

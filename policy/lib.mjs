@@ -180,13 +180,45 @@ const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|
 const READS_DATA =
   /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w+|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(|\.findFirst\s*\(\s*[^\s)]/;
 
+// Larger changes hide more. The limit covers the whole pull request, tests included.
+export const MAX_AUTOMATIC_LINES = 100;
+export const isSmall = (files) =>
+  files.every((f) => Number.isInteger(f.changes) && f.changes >= 0) && files.reduce((sum, f) => sum + f.changes, 0) <= MAX_AUTOMATIC_LINES;
+
+// The whole file is needed, because one changed line in a date calculation may not show what the code is about.
+export const needsText = (file) => TRIED.test(file.filename) && !isTest(file.filename) && file.status !== 'removed';
+
+const wordSet = (text) => new Set(text.trim().split(/\s+/));
+// Subjects where a small mistake is easy to miss. In the trials, both reviews missed a real one in a date calculation.
+const RISKY_WORDS = wordSet(`
+  time times timer timeout timezone date dates datetime day days week weeks weekday month months year years hour hours minute minutes millis
+  today tomorrow yesterday calendar clock instant duration zone zoned chrono cron schedule scheduled scheduler scheduling reminder reminders deadline expiry expires expired
+  money price prices pricing amount amounts currency currencies tax taxes vat invoice invoices pay payment payments paid payroll salary salaries wage wages
+  fee fees discount discounts refund refunds balance balances cost costs bill billing charge charges credit credits debit loan interest decimal cents subtotal ledger budget
+  thread threads runnable callable executor executors synchronized volatile atomic concurrent concurrency lock locks locked unlock mutex semaphore latch parallel completable
+  auth authenticate authenticated authentication authorize authorized authorization permission permissions roles login session password token secret credential credentials cookie
+  tenant tenants company companies user users customer customers employee employees account accounts email phone privacy personal
+`);
+// Every page that loads data has these words somewhere, so only the changed lines and the lines around them count.
+const WAITING_WORDS = wordSet('async await promise fetch axios abort effect worker subscribe observable websocket');
+
+// "setDueDate" and "DUE_DATE" both hold the word "date". "update" does not.
+const words = (text) =>
+  text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
+const mentions = (text, list) => words(text).some((word) => list.has(word));
+
 export function canReviewAutomatically(files) {
-  if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
+  if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files) || !isSmall(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
-    if (!isTest(file.filename) && READS_DATA.test(file.patch)) return false;
+    if (paths.some((p) => mentions(p, RISKY_WORDS))) return false;
+    if (!isTest(file.filename)) {
+      if (needsText(file) && !file.text) return false;
+      const code = `${file.patch}\n${file.text ?? ''}`;
+      if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
+    }
     return !(file.status === 'removed' && isTest(file.filename));
   });
 }

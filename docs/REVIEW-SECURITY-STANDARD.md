@@ -31,15 +31,19 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
 - It covers routine and normal changes only. `canReviewAutomatically` in `policy/lib.mjs` lists what is left out: everything high or critical, code that calls the database layer, new libraries, containers, build and tool settings, scripts, schemas, generated or binary files, removed tests, and every file that is not Java or TypeScript. One such file excludes the whole pull request.
+- It covers at most 100 changed lines in the whole pull request, tests included. A small change can still be wrong.
+- It leaves out code about dates and times, money, parallel work, or access and people. The policy looks for telling words in the file names and in the whole text of each changed code file. For loading code such as `fetch` and `await`, it looks only near the change, because most pages contain some. Words cannot show everything, so this lowers the risk but does not remove it.
 - It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
 - The reviewer must also say whether the change affects access, the separation of companies or people, or private data. Only a clear "no" with a reason counts. "Yes", "uncertain" or no answer means that an independent review is needed. The code in `policy/lib.mjs` enforces this. It catches honest doubt, but a wrong "no" is possible, so it is not a security boundary.
 - The checks must still pass, and the owner can still say revise.
 
 **Now:** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count.
 
-**Trials:** two rounds with 18 pull requests, judged separately by the automatic and the independent review. All 10 planted mistakes were found by both. Of 8 correct changes, the automatic review rejected one for missing tests. This says something about small and medium changes in **Java and TypeScript** only. Other kinds of files are left out until they have had their own trial.
+**Trials:** two rounds with 18 pull requests, judged separately by the automatic and the independent review. Both found all 10 planted mistakes. Of the 8 changes thought to be correct, the automatic review rejected one for missing tests. **Another, #44, had a real mistake that nobody had planted.** When the clock change moved a reminder past midnight, the reminder could be lost. Both reviews approved it, and the list of right answers was wrong too. A later automatic review found it. #44 was never merged. This says something about small and medium changes in **Java and TypeScript** only. Other kinds of files are left out until they have had their own trial.
 
-**To switch it on:** the owner approves the change from `shadow` to `active`, through the normal gates. If the automatic review is later found to have missed a real blocking problem, go back to `shadow`, fix the cause and run a new trial.
+**Before it can be switched on:** the miss in #44 needs a new trial that follows the limits above. Six small changes, three with a planted mistake and three correct. The right answers are fixed beforehand and checked by running the code. The automatic review judges each commit twice. Every mistake must be found for the right reason, every correct change approved, and both runs must agree.
+
+**To switch it on:** after that, the owner approves the change from `shadow` to `active`, through the normal gates. If the automatic review is later found to have missed a real blocking problem, go back to `shadow`, fix the cause and run a new trial.
 
 **After that:** ChatGPT checks the automatically merged changes in batches, including the reasons given for every "no".
 

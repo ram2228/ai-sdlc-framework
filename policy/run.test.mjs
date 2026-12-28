@@ -25,7 +25,8 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       head: { sha: SHA, ref: 'claude/story-3', repo: { full_name: 'o/r' } },
     },
     stories: structuredClone(stories),
-    files: [{ filename: 'web/src/App.tsx', status: 'modified', patch: '+x' }],
+    files: [{ filename: 'web/src/App.tsx', status: 'modified', patch: '+x', changes: 1 }],
+    text: 'export const x = 1;',
     decisions: [],
     ci: 'success',
     reviews: [{
@@ -52,6 +53,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       if (path === '') return send({ default_branch: 'main' });
       if (path === '/pulls/7') return send(github.pr);
       if (path === '/pulls/7/files') return send(github.files);
+      if (path.startsWith('/contents/')) return send({ content: Buffer.from(github.text).toString('base64') });
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
       if (/^\/commits\/\w+\/status$/.test(path)) return send({ statuses: github.statuses ?? [] });
       if (path === '/actions/runs/77') return send(github.thisRun);
@@ -88,6 +90,11 @@ const decisionRun = (over = {}) => ({
 
 test('active mode merges exactly the reviewed commit', async () => {
   assert.deepEqual((await runPolicy()).merge.body, { sha: SHA, merge_method: 'squash' });
+});
+
+test('active mode does not merge a large change, or one in a file about dates', async () => {
+  assert.equal((await runPolicy({ change: (g) => (g.files[0].changes = 101) })).merge, undefined);
+  assert.equal((await runPolicy({ change: (g) => (g.text = 'const dueDate = 1;') })).merge, undefined);
 });
 
 test('after a merge the story is closed', async () => {
@@ -241,7 +248,7 @@ const changes = {
   'pull request closed': (g) => { g.pr.state = 'closed'; },
   'other target branch': (g) => { g.pr.base.ref = 'other'; },
   'main moved on': (g) => { g.pr.base.sha = 'd'.repeat(40); },
-  'risky file added': (g) => { g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x' }); },
+  'risky file added': (g) => { g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x', changes: 1 }); },
   'harmless file changed': (g) => { g.files[0].patch = '+y'; },
   'checks started failing': (g) => { g.ci = 'failure'; },
   'owner said revise': (g) => { g.decisions.push(decisionRun()); },

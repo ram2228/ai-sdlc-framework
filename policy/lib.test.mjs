@@ -10,6 +10,7 @@ import {
   classifyFile,
   evaluate,
   isReviewLink,
+  MAX_AUTOMATIC_LINES,
   nextFixStep,
   parseAutomaticReview,
   parseDecisions,
@@ -251,7 +252,7 @@ test('a decision for another pull request does not count', () => {
   assert.equal(evaluate({ number: 7, sha: SHA, files: [file('a/App.tsx')], decisions }).allowed, false);
 });
 
-const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', ...over });
+const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', changes: 1, text: 'x', ...over });
 
 test('automatic review is only for readable, low-risk changes', () => {
   for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/useGates.ts', 'api/src/main/java/x/Gate.java']) {
@@ -281,6 +282,45 @@ test('code that calls the database layer stays normal, but the automatic review 
   assert.equal(canReviewAutomatically(service('+ return gate.name().trim();')), true);
   assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { patch: "+ await screen.findByText('Gate 1')" })]), true);
   assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { patch: '+ gates.find((gate) => gate.position === 1)' })]), true);
+});
+
+test('the automatic review covers small changes only', () => {
+  const half = MAX_AUTOMATIC_LINES / 2;
+  const pair = (code, tests) => [changed('web/src/App.tsx', { changes: code }), changed('web/src/App.test.tsx', { changes: tests })];
+  assert.equal(canReviewAutomatically(pair(half, half)), true);
+  assert.equal(canReviewAutomatically(pair(half, half + 1)), false, 'tests count too');
+  for (const changes of [undefined, null, '1', -1, NaN]) assert.equal(canReviewAutomatically(pair(changes, 1)), false, String(changes));
+});
+
+test('time, money, parallel work and access are left to the independent review', () => {
+  const allowed = (over, path = 'api/src/main/java/x/Gate.java') => canReviewAutomatically([changed(path, over)]);
+  const never = [
+    'LocalDate today = after.atZone(zone).toLocalDate();', 'import java.time.*;', 'const DUE_DATE = 1;', 'Date.now()', 'System.currentTimeMillis()', 'setTimeout(run, 5)', '@Scheduled(cron = x)',
+    'BigDecimal sum', 'long totalAmount', 'price * 2', 'invoiceLines()', 'synchronized (this) {', 'import java.util.concurrent.ConcurrentHashMap;', 'new Thread(run)', 'items.parallelStream()',
+    'tenantId', 'if (hasPermission(x))', 'userEmail', 'companyId',
+  ];
+  for (const line of never) {
+    assert.equal(allowed({ patch: `+ ${line}` }), false, `changed: ${line}`);
+    assert.equal(allowed({ text: `class Gate {\n${line}\n}` }), false, `elsewhere in the file: ${line}`);
+  }
+  for (const path of ['web/src/DueDate.ts', 'api/src/main/java/x/money/Sum.java', 'web/src/dueDate.test.ts']) assert.equal(allowed({}, path), false, path);
+  assert.equal(canReviewAutomatically([changed('web/src/a.ts', { previous_filename: 'web/src/dueDate.ts' })]), false, 'renamed');
+  for (const line of ['update(gate)', 'const candidate = sometimes;', 'overtime()', 'return gates.length;']) assert.equal(allowed({ patch: `+ ${line}`, text: line }), true, line);
+});
+
+test('loading code counts only near the change', () => {
+  const page = (over) => canReviewAutomatically([changed('web/src/App.tsx', over)]);
+  for (const line of ['await load()', "fetch('/api/gates')", 'useEffect(() => {', 'new AbortController()', 'Promise.all(x)']) {
+    assert.equal(page({ patch: `+ ${line}` }), false, line);
+    assert.equal(page({ text: line }), true, line);
+  }
+});
+
+test('without the full text of a code file there is no automatic review', () => {
+  for (const text of [undefined, '']) assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text })]), false);
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: undefined })]), true);
+  assert.equal(canReviewAutomatically([changed('web/src/old.ts', { text: undefined, status: 'removed' })]), true);
+  assert.equal(canReviewAutomatically([changed('api/src/main/java/x/Gates.java', { text: 'gateRepository.findAll()' })]), false, 'database call elsewhere in the file');
 });
 
 test('one excluded file excludes the whole pull request', () => {
