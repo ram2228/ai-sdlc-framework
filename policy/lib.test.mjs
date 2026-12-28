@@ -271,7 +271,7 @@ test('only listed folders can use the automatic review', () => {
 });
 
 test('automatic review is only for readable, low-risk changes', () => {
-  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/useGates.ts', 'api/src/main/java/x/Gate.java']) {
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/gateText.ts', 'api/src/main/java/x/Gate.java']) {
     assert.equal(canReviewAutomatically([changed(path)]), true, path);
   }
   const never = [
@@ -281,7 +281,7 @@ test('automatic review is only for readable, low-risk changes', () => {
     'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
     'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'web/src/styles.css', 'README.md', 'LICENSE',
     'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
-    'web/src/shared/Row.tsx', 'web/src/utils/text.ts', 'web/src/hooks/useGates.ts', 'web/src/textUtils.ts', 'web/src/services/gates.ts',
+    'web/src/shared/Row.tsx', 'web/src/utils/text.ts', 'web/src/hooks/useGates.ts', 'web/src/useGates.ts', 'web/src/textUtils.ts', 'web/src/services/gates.ts',
   ];
   for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
 });
@@ -345,13 +345,21 @@ test('tests are checked for risky subjects too', () => {
 test('without the full text of a code file there is no automatic review', () => {
   for (const text of [undefined, '']) assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text })]), false);
   assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: undefined })]), false);
-  assert.equal(canReviewAutomatically([changed('web/src/old.ts', { text: undefined, status: 'removed' })]), true);
   assert.equal(canReviewAutomatically([changed('api/src/main/java/x/Gates.java', { text: 'gateRepository.findAll()' })]), false, 'database call elsewhere in the file');
 });
 
 test('one excluded file excludes the whole pull request', () => {
   for (const other of ['web/vite.config.ts', 'web/src/styles.css', 'README.md']) {
     assert.equal(canReviewAutomatically([changed('web/src/App.tsx'), changed(other)]), false, other);
+  }
+});
+
+test('a removed code file excludes the whole pull request', () => {
+  const folders = ['web/src/'];
+  for (const path of ['web/src/Row.tsx', 'web/src/gateText.ts', 'web/src/Row.test.tsx']) {
+    const removed = changed(path, { status: 'removed' });
+    assert.equal(canReviewIn([removed], folders), false, path);
+    assert.equal(canReviewIn([changed('web/src/App.tsx'), removed], folders), false, `mixed: ${path}`);
   }
 });
 

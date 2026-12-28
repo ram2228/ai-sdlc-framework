@@ -171,6 +171,7 @@ const NOT_AUTOMATIC = [
   /(crypt|cipher|hash|seed|schema)/i,
   // Shared code: a small change here can reach many places.
   /(^|\/)(shared|common|core|libs?|utils?|helpers?|hooks|services?)\/|(utils?|helpers?|shared|common)\.\w+$/i,
+  /(^|\/)use[A-Z]\w*\.tsx?$/,
 ];
 // The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
 const TRIED = /\.(java|tsx?)$/;
@@ -219,6 +220,8 @@ export function canReviewAutomatically(files, folders) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files) || !isSmall(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
+    // What a removed file did elsewhere cannot be seen in the change.
+    if (file.status === 'removed') return false;
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
     if (paths.some((p) => !inFolder(p, folders) || mentions(p, RISKY_WORDS))) return false;
@@ -227,7 +230,7 @@ export function canReviewAutomatically(files, folders) {
     if (isTest(file.filename)) {
       if (mentions(code.replace(TEST_TOOLS, ''), RISKY_WORDS)) return false;
     } else if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
-    return !(file.status === 'removed' && isTest(file.filename));
+    return true;
   });
 }
 
