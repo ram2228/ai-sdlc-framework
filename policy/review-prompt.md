@@ -5,7 +5,7 @@ Check every numbered criterion against the actual change, and answer each one ex
 Then check the tests, for one criterion after the other. The part "When a mistake or a test gap blocks" in the review standard decides what blocks and what is a note. Go through the same questions every time, so that the answer does not depend on what you happen to notice. Would a test fail if:
 
 1. a value or list that the page gives were replaced by the one used in the tests?
-2. a condition or limit were moved by one, turned round or left out?
+2. a condition or limit were moved by one, turned round, left out or added?
 3. a step were left out, done twice or swapped with another?
 4. something shown before were not updated after a click, a new input or a new list?
 5. the order were different?

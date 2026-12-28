@@ -31,7 +31,7 @@ The answer is **approve** or **revise**, for one exact commit.
 **A test gap** blocks when all of these are true:
 
 1. A criterion of the story clearly asks for the behaviour.
-2. There is a small and realistic wrong version of the changed code that breaks it: a condition or limit is wrong, a step is missing or swapped, something is not updated, the order is wrong, or a value that the page gives is replaced by a fixed one.
+2. There is a small and realistic wrong version of the changed code that breaks it: a condition or limit is wrong, missing or added, a step is missing or swapped, something is not updated, the order is wrong, or a value that the page gives is replaced by a fixed one.
 3. The story allows the input or action that shows the difference.
 4. All tests in the change would still pass.
 5. A user would notice the difference. How the code works inside does not matter.
@@ -39,7 +39,7 @@ The answer is **approve** or **revise**, for one exact commit.
 Whoever reports a test gap names the criterion, the exact wrong version, the input or action, and the right and the wrong result. Without all of these, or when it is not clear that the wrong version is realistic, it is a note and does not block.
 
 - A value or list that the page gives can be different on another page. So the tests need at least two different ones, or a fixed value could go unnoticed. If the story itself fixes the value, one is enough.
-- A wrong version changes or removes something that is in the code. Imagined additions do not count, because there is no end to them. The exception: the criterion itself says that something must not be there, for example "only", "nothing else" or "no button".
+- A wrong version changes, removes or adds a condition or step in the logic that the change already has. For example, an extra condition that hides a button in a case where the story wants it. Imagined new features or attributes that the change does not have do not count, because there is no end to them. The exception: the criterion itself says that something must not be there, for example "only", "nothing else" or "no button".
 - Something extra that really is in the code is not a test gap. It is judged as code: it blocks when it breaks a criterion or goes beyond the story.
 - Judge what a person can do in a real browser, not only what a test can trigger.
 - Inputs that the story rules out do not count.
