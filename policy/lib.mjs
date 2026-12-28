@@ -169,6 +169,8 @@ const NOT_AUTOMATIC = [
   /\.(min\.\w+|lock|lockfile|map|snap|tf|tfvars|sh|bash|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|properties|gradle|kts)$/i,
   /(^|\/)(composer\.json|go\.(mod|sum)|Gemfile|Makefile|Procfile|tsconfig[^/]*\.json|[^/]*\.config\.\w+|\.[^/]+)$/i,
   /(crypt|cipher|hash|seed|schema)/i,
+  // Shared code: a small change here can reach many places.
+  /(^|\/)(shared|common|core|libs?|utils?|helpers?|hooks|services?)\/|(utils?|helpers?|shared|common)\.\w+$/i,
 ];
 // The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
 const TRIED = /\.(java|tsx?)$/;
@@ -186,18 +188,19 @@ export const isSmall = (files) =>
   files.every((f) => Number.isInteger(f.changes) && f.changes >= 0) && files.reduce((sum, f) => sum + f.changes, 0) <= MAX_AUTOMATIC_LINES;
 
 // The whole file is needed, because one changed line in a date calculation may not show what the code is about.
-export const needsText = (file) => TRIED.test(file.filename) && !isTest(file.filename) && file.status !== 'removed';
+export const needsText = (file) => TRIED.test(file.filename) && file.status !== 'removed';
 
 const wordSet = (text) => new Set(text.trim().split(/\s+/));
+// A second net, for risky subjects inside a listed folder. Words can be missed, so the folder list is the main limit.
 // Subjects where a small mistake is easy to miss. In the trials, both reviews missed a real one in a date calculation.
 const RISKY_WORDS = wordSet(`
   time times timer timeout timezone date dates datetime day days week weeks weekday month months year years hour hours minute minutes millis
-  today tomorrow yesterday calendar clock instant duration zone zoned chrono cron schedule scheduled scheduler scheduling reminder reminders deadline expiry expires expired
+  today tomorrow yesterday calendar clock instant duration zone zoned chrono cron schedule scheduled scheduler scheduling reminder reminders due birth birthday deadline expiry expires expired
   money price prices pricing amount amounts currency currencies tax taxes vat invoice invoices pay payment payments paid payroll salary salaries wage wages
   fee fees discount discounts refund refunds balance balances cost costs bill billing charge charges credit credits debit loan interest decimal cents subtotal ledger budget
   thread threads runnable callable executor executors synchronized volatile atomic concurrent concurrency lock locks locked unlock mutex semaphore latch parallel completable
   auth authenticate authenticated authentication authorize authorized authorization permission permissions roles login session password token secret credential credentials cookie
-  tenant tenants company companies user users customer customers employee employees account accounts email phone privacy personal
+  member members principal tenant tenants company companies user users customer customers employee employees account accounts email phone privacy personal
 `);
 // Every page that loads data has these words somewhere, so only the changed lines and the lines around them count.
 const WAITING_WORDS = wordSet('async await promise fetch axios abort effect worker subscribe observable websocket');
@@ -206,19 +209,24 @@ const WAITING_WORDS = wordSet('async await promise fetch axios abort effect work
 const words = (text) =>
   text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
 const mentions = (text, list) => words(text).some((word) => list.has(word));
+// Names from the test tools that would match by accident.
+const TEST_TOOLS = /\buserEvent\b|user-event|toHaveBeenCalledTimes/g;
 
-export function canReviewAutomatically(files) {
+// Only folders the owner has listed as low risk. Without a list, nothing qualifies.
+const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/$/.test(folder) && path.startsWith(folder)) && !path.includes('..');
+
+export function canReviewAutomatically(files, folders) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files) || !isSmall(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
-    if (paths.some((p) => mentions(p, RISKY_WORDS))) return false;
-    if (!isTest(file.filename)) {
-      if (needsText(file) && !file.text) return false;
-      const code = `${file.patch}\n${file.text ?? ''}`;
-      if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
-    }
+    if (paths.some((p) => !inFolder(p, folders) || mentions(p, RISKY_WORDS))) return false;
+    if (needsText(file) && !file.text) return false;
+    const code = `${file.patch}\n${file.text ?? ''}`;
+    if (isTest(file.filename)) {
+      if (mentions(code.replace(TEST_TOOLS, ''), RISKY_WORDS)) return false;
+    } else if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
     return !(file.status === 'removed' && isTest(file.filename));
   });
 }
@@ -288,13 +296,13 @@ export function checkReview(text, sha, expected) {
   return problems;
 }
 
-// automatic = { mode, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
+// automatic = { mode, folders, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
 export function evaluate({ number, sha, files, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
     PR_KINDS.map((kind) => [kind, latestVerdict(decisions, { kind, number, sha })?.verdict ?? null]),
   );
-  const eligible = canReviewAutomatically(files);
+  const eligible = canReviewAutomatically(files, automatic.folders);
   const automaticVerdict =
     automatic.reviews.filter((r) => r.number === number && r.sha === sha && r.story === automatic.story).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
   // The owner's recorded result always comes first. The automatic one only fills a gap.

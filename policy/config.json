@@ -13,5 +13,6 @@
   "workWorkflow": "claude-work.yml",
   "reviewWorkflow": "claude-review.yml",
   "automaticReview": "shadow",
+  "automaticFolders": ["sample-app/web/src/"],
   "statusContext": "policy/merge-allowed"
 }

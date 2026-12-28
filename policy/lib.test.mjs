@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   acceptanceCriteria,
-  canReviewAutomatically,
+  canReviewAutomatically as canReviewIn,
   changesArchitecture,
   checkReview,
   classify,
@@ -254,6 +254,22 @@ test('a decision for another pull request does not count', () => {
 
 const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', changes: 1, text: 'x', ...over });
 
+// Lists the folders of the files themselves, so that these tests reach the other rules.
+const canReviewAutomatically = (files) => canReviewIn(files, files.map((f) => `${f.filename.split('/')[0]}/`));
+
+test('only listed folders can use the automatic review', () => {
+  const folders = ['web/src/'];
+  assert.equal(canReviewIn([changed('web/src/App.tsx')], folders), true);
+  assert.equal(canReviewIn([changed('web/src/App.tsx')]), false, 'no list');
+  for (const list of [[], [''], ['/'], ['web/src'], ['./'], ['../']]) assert.equal(canReviewIn([changed('web/src/App.tsx')], list), false, JSON.stringify(list));
+  for (const path of ['web/src2/App.tsx', 'api/src/App.tsx', 'x/web/src/App.tsx', 'App.tsx', 'web/src/../App.tsx']) assert.equal(canReviewIn([changed(path)], folders), false, path);
+  assert.equal(canReviewIn([changed('web/src/a.ts', { previous_filename: 'web/other/a.ts' })], folders), false, 'moved in');
+  // Names no word list can catch. Outside the listed folders they are refused anyway.
+  for (const line of ['if (nextRun <= x) go();', 'long totalprice = a * b;', 'return records.load(id);']) {
+    assert.equal(canReviewIn([changed('api/src/main/java/x/Desk.java', { patch: `+ ${line}`, text: line })], folders), false, line);
+  }
+});
+
 test('automatic review is only for readable, low-risk changes', () => {
   for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/useGates.ts', 'api/src/main/java/x/Gate.java']) {
     assert.equal(canReviewAutomatically([changed(path)]), true, path);
@@ -265,6 +281,7 @@ test('automatic review is only for readable, low-risk changes', () => {
     'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
     'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'web/src/styles.css', 'README.md', 'LICENSE',
     'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
+    'web/src/shared/Row.tsx', 'web/src/utils/text.ts', 'web/src/hooks/useGates.ts', 'web/src/textUtils.ts', 'web/src/services/gates.ts',
   ];
   for (const path of never) assert.equal(canReviewAutomatically([changed(path)]), false, path);
 });
@@ -297,7 +314,7 @@ test('time, money, parallel work and access are left to the independent review',
   const never = [
     'LocalDate today = after.atZone(zone).toLocalDate();', 'import java.time.*;', 'const DUE_DATE = 1;', 'Date.now()', 'System.currentTimeMillis()', 'setTimeout(run, 5)', '@Scheduled(cron = x)',
     'BigDecimal sum', 'long totalAmount', 'price * 2', 'invoiceLines()', 'synchronized (this) {', 'import java.util.concurrent.ConcurrentHashMap;', 'new Thread(run)', 'items.parallelStream()',
-    'tenantId', 'if (hasPermission(x))', 'userEmail', 'companyId',
+    'dueAt', 'birthYear', 'memberId', 'principal', 'tenantId', 'if (hasPermission(x))', 'userEmail', 'companyId',
   ];
   for (const line of never) {
     assert.equal(allowed({ patch: `+ ${line}` }), false, `changed: ${line}`);
@@ -316,9 +333,18 @@ test('loading code counts only near the change', () => {
   }
 });
 
+test('tests are checked for risky subjects too', () => {
+  const page = (over) => canReviewAutomatically([changed('web/src/App.test.tsx', over)]);
+  for (const line of ['const dueDate = next();', 'price * 2', "login('x')"]) {
+    assert.equal(page({ patch: `+ ${line}` }), false, line);
+    assert.equal(page({ text: line }), false, line);
+  }
+  assert.equal(page({ patch: '+ await userEvent.click(button);\n+ expect(load).toHaveBeenCalledTimes(1);', text: "import userEvent from '@testing-library/user-event';" }), true);
+});
+
 test('without the full text of a code file there is no automatic review', () => {
   for (const text of [undefined, '']) assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text })]), false);
-  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: undefined })]), true);
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: undefined })]), false);
   assert.equal(canReviewAutomatically([changed('web/src/old.ts', { text: undefined, status: 'removed' })]), true);
   assert.equal(canReviewAutomatically([changed('api/src/main/java/x/Gates.java', { text: 'gateRepository.findAll()' })]), false, 'database call elsewhere in the file');
 });
@@ -412,7 +438,7 @@ test('an automatic review counts only from its own workflow on the default branc
 test('an automatic approval counts in active mode only, and never for risky changes', () => {
   const approve = [{ number: 7, sha: SHA, story: STORY, verdict: 'approve', runNumber: 1 }];
   const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
-    evaluate({ number: 7, sha, files, decisions, automatic: { mode, reviews, story } }).allowed;
+    evaluate({ number: 7, sha, files, decisions, automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story } }).allowed;
   const app = [changed('web/src/App.tsx')];
   assert.equal(allowed('active', app), true);
   assert.equal(allowed('shadow', app), false);

@@ -1,6 +1,7 @@
 // Runs the real policy script against a fake GitHub, to test when it merges and when it does not.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,10 @@ const stories = {
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
-async function runPolicy({ mode = 'active', change = () => {}, during = () => {}, mayFail = false, after, command = 'event', vars = {} } = {}) {
+// The name GitHub gives to a file: a hash of its content.
+const blobHash = (text) => createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+
+async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () => {}, during = () => {}, mayFail = false, after, command = 'event', vars = {} } = {}) {
   const github = {
     pr: {
       number: 7, state: 'open', draft: false, body: 'Closes #3', labels: [], base: { ref: 'main', sha: 'b'.repeat(40) },
@@ -27,6 +31,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
     stories: structuredClone(stories),
     files: [{ filename: 'web/src/App.tsx', status: 'modified', patch: '+x', changes: 1 }],
     text: 'export const x = 1;',
+    sha: undefined, // the hash GitHub lists for the file; by default the right one
     decisions: [],
     ci: 'success',
     reviews: [{
@@ -52,8 +57,8 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
       const runs = (list) => send({ workflow_runs: list });
       if (path === '') return send({ default_branch: 'main' });
       if (path === '/pulls/7') return send(github.pr);
-      if (path === '/pulls/7/files') return send(github.files);
-      if (path.startsWith('/contents/')) return send({ content: Buffer.from(github.text).toString('base64') });
+      if (path === '/pulls/7/files') return send(github.files.map((f) => ({ sha: github.sha ?? blobHash(github.text), ...f })));
+      if (path.startsWith('/contents/')) return github.noText ? res.writeHead(500).end('broken') : send(github.contents ?? { content: Buffer.from(github.text).toString('base64') });
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
       if (/^\/commits\/\w+\/status$/.test(path)) return send({ statuses: github.statuses ?? [] });
       if (path === '/actions/runs/77') return send(github.thisRun);
@@ -72,7 +77,7 @@ async function runPolicy({ mode = 'active', change = () => {}, during = () => {}
   try {
     cpSync(fileURLToPath(new URL('.', import.meta.url)), dir, { recursive: true });
     const config = JSON.parse(readFileSync(join(dir, 'config.json')));
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config, automaticReview: mode }));
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config, automaticReview: mode, automaticFolders: folders }));
     writeFileSync(join(dir, 'event.json'), JSON.stringify({ inputs: { number: '7', after } }));
     const env = { ...process.env, GITHUB_REPOSITORY: 'o/r', GITHUB_TOKEN: 'fake', GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_EVENT_PATH: join(dir, 'event.json'), POLL_MS: '1', ...vars };
     await new Promise((done, fail) => execFile(process.execPath, [join(dir, 'run.mjs'), command], { env }, (e, out, err) => { error = e && err; return e && !mayFail ? fail(new Error(err)) : done(); }));
@@ -90,6 +95,17 @@ const decisionRun = (over = {}) => ({
 
 test('active mode merges exactly the reviewed commit', async () => {
   assert.deepEqual((await runPolicy()).merge.body, { sha: SHA, merge_method: 'squash' });
+});
+
+test('active mode does not merge if the full text is missing, cut off or from another version', async () => {
+  for (const change of [
+    (g) => (g.noText = true), (g) => (g.contents = {}), (g) => (g.contents = { content: '', encoding: 'none' }), (g) => (g.sha = 'c'.repeat(40)),
+    (g) => (g.contents = { content: Buffer.from(g.text.slice(0, -3)).toString('base64') }),
+  ]) assert.equal((await runPolicy({ change })).merge, undefined, String(change));
+});
+
+test('active mode does not merge a change outside the listed folders', async () => {
+  for (const folders of [['web/other/'], [], null]) assert.equal((await runPolicy({ folders })).merge, undefined);
 });
 
 test('active mode does not merge a large change, or one in a file about dates', async () => {
