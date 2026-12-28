@@ -196,15 +196,17 @@ const wordSet = (text) => new Set(text.trim().split(/\s+/));
 // Subjects where a small mistake is easy to miss. In the trials, both reviews missed a real one in a date calculation.
 const RISKY_WORDS = wordSet(`
   time times timer timeout timezone date dates datetime day days week weeks weekday month months year years hour hours minute minutes millis
+  interval intervals delay delays debounce throttle poll polling idle animation performance intl
   today tomorrow yesterday calendar clock instant duration zone zoned chrono cron schedule scheduled scheduler scheduling reminder reminders due birth birthday deadline expiry expires expired
   money price prices pricing amount amounts currency currencies tax taxes vat invoice invoices pay payment payments paid payroll salary salaries wage wages
   fee fees discount discounts refund refunds balance balances cost costs bill billing charge charges credit credits debit loan interest decimal cents subtotal ledger budget
   thread threads runnable callable executor executors synchronized volatile atomic concurrent concurrency lock locks locked unlock mutex semaphore latch parallel completable
   auth authenticate authenticated authentication authorize authorized authorization permission permissions roles login session password token secret credential credentials cookie
   member members principal tenant tenants company companies user users customer customers employee employees account accounts email phone privacy personal
+  storage dangerously inner outer eval location navigator beacon clipboard xml analytics tracking
 `);
 // Every page that loads data has these words somewhere, so only the changed lines and the lines around them count.
-const WAITING_WORDS = wordSet('async await promise fetch axios abort effect worker subscribe observable websocket');
+const WAITING_WORDS = wordSet('async await promise fetch axios abort effect worker subscribe observable websocket query mutation suspense transition deferred microtask');
 
 // "setDueDate" and "DUE_DATE" both hold the word "date". "update" does not.
 const words = (text) =>

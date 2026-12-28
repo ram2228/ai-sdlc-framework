@@ -312,8 +312,9 @@ test('the automatic review covers small changes only', () => {
 test('time, money, parallel work and access are left to the independent review', () => {
   const allowed = (over, path = 'api/src/main/java/x/Gate.java') => canReviewAutomatically([changed(path, over)]);
   const never = [
-    'LocalDate today = after.atZone(zone).toLocalDate();', 'import java.time.*;', 'const DUE_DATE = 1;', 'Date.now()', 'System.currentTimeMillis()', 'setTimeout(run, 5)', '@Scheduled(cron = x)',
+    'LocalDate today = after.atZone(zone).toLocalDate();', 'import java.time.*;', 'const DUE_DATE = 1;', 'Date.now()', 'System.currentTimeMillis()', 'setTimeout(run, 5)', 'const id = setInterval(refresh, 1000);', 'clearInterval(id)', 'requestAnimationFrame(draw)', 'debounce(run)', 'performance.now()', 'x.toLocaleDateString()', '@Scheduled(cron = x)',
     'BigDecimal sum', 'long totalAmount', 'price * 2', 'invoiceLines()', 'synchronized (this) {', 'import java.util.concurrent.ConcurrentHashMap;', 'new Thread(run)', 'items.parallelStream()',
+    'localStorage.getItem(x)', '<p dangerouslySetInnerHTML={x} />', 'node.innerHTML = x', 'eval(x)', 'window.location.href', 'navigator.sendBeacon(x)', 'new XMLHttpRequest()',
     'dueAt', 'birthYear', 'memberId', 'principal', 'tenantId', 'if (hasPermission(x))', 'userEmail', 'companyId',
   ];
   for (const line of never) {
@@ -322,7 +323,7 @@ test('time, money, parallel work and access are left to the independent review',
   }
   for (const path of ['web/src/DueDate.ts', 'api/src/main/java/x/money/Sum.java', 'web/src/dueDate.test.ts']) assert.equal(allowed({}, path), false, path);
   assert.equal(canReviewAutomatically([changed('web/src/a.ts', { previous_filename: 'web/src/dueDate.ts' })]), false, 'renamed');
-  for (const line of ['update(gate)', 'const candidate = sometimes;', 'overtime()', 'return gates.length;']) assert.equal(allowed({ patch: `+ ${line}`, text: line }), true, line);
+  for (const line of ['update(gate)', 'a.localeCompare(b)', 'const candidate = sometimes;', 'overtime()', 'return gates.length;']) assert.equal(allowed({ patch: `+ ${line}`, text: line }), true, line);
 });
 
 test('loading code counts only near the change', () => {
