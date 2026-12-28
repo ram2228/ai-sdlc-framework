@@ -326,9 +326,26 @@ test('time, money, parallel work and access are left to the independent review',
   for (const line of ['update(gate)', 'a.localeCompare(b)', 'const candidate = sometimes;', 'overtime()', 'return gates.length;']) assert.equal(allowed({ patch: `+ ${line}`, text: line }), true, line);
 });
 
+test('screen code that reaches beyond the screen is left to the independent review', () => {
+  const page = (over, path = 'web/src/App.tsx') => canReviewAutomatically([changed(path, over)]);
+  const never = [
+    "element.insertAdjacentHTML('beforeend', x)", 'element.setHTMLUnsafe(x)', 'document.write(x)', 'node.outerHTML = x', '<iframe srcDoc={x} />', '<a href={x}>', '<img src={x} />', "element.setAttribute('onclick', x)",
+    "new Function('return 1')()", 'const run = Function(x);', "[].filter['constructor'](x)()", "import('./x')", "require('x')", 'eval(x)',
+    "window.postMessage(payload, '*')", 'postMessage(x)', 'socket.send(x)', 'new WebSocket(x)', 'new EventSource(x)', 'new BroadcastChannel(x)', 'globalThis.x', 'const w = x ? window : y;', 'open(x)',
+    "import x from 'left-pad';", "import '../other/x';", "import { api } from '../api';", "export * from 'x';", "import x from './../x';", 'import x from "react-dom";',
+  ];
+  for (const line of never) {
+    assert.equal(page({ patch: `+ ${line}` }), false, `changed: ${line}`);
+    assert.equal(page({ text: line }), false, `elsewhere in the file: ${line}`);
+  }
+  for (const line of ["import { useState } from 'react';", "import { Row } from './Row';", "throw new Error('No gates')", 'new Set(names)', '(element: HTMLElement | null) => element?.focus()', '<button onClick={hide}>Hide</button>']) {
+    assert.equal(page({ patch: `+ ${line}`, text: line }), true, line);
+  }
+});
+
 test('loading code counts only near the change', () => {
   const page = (over) => canReviewAutomatically([changed('web/src/App.tsx', over)]);
-  for (const line of ['await load()', "fetch('/api/gates')", 'useEffect(() => {', 'new AbortController()', 'Promise.all(x)']) {
+  for (const line of ['await load()', "fetch('/api/gates')", 'useEffect(() => {', 'Promise.all(x)']) {
     assert.equal(page({ patch: `+ ${line}` }), false, line);
     assert.equal(page({ text: line }), true, line);
   }

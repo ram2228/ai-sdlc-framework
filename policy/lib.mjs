@@ -212,6 +212,20 @@ const WAITING_WORDS = wordSet('async await promise fetch axios abort effect work
 const words = (text) =>
   text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
 const mentions = (text, list) => words(text).some((word) => list.has(word));
+// Screen code gets its power from a few places. Closing those is safer than naming every browser function.
+const BEYOND_THE_SCREEN = [
+  /\b(window|document|globalThis|self|process)\b/,
+  // Objects that can run code, send data or keep it: WebSocket, Function, Worker and all others not named here.
+  /\bnew\s+(?!(Error|Map|Set|Array)\b)/,
+  /\bFunction\s*\(|\bconstructor\b|\beval\b|\bimport\s*\(|\brequire\s*\(/,
+  // Raw HTML, links and other places where text can become code or an address.
+  /\w+HTML|\b(srcDoc|srcdoc|href|src|action|formAction)\b\s*[=:]|\b(setAttribute|createContextualFragment)\b/,
+  /\b(postMessage|open|send|sendBeacon)\s*\(/,
+  // Only React and files in the same folder or below. Anything else may bring any of the above.
+  /\b(from|import)\s*['"](?!(react|\.\/(?!.*\.\.)[^'"]*)['"])/,
+];
+const isScreen = (path) => /\.tsx?$/.test(path);
+
 // Names from the test tools that would match by accident.
 const TEST_TOOLS = /\buserEvent\b|user-event|toHaveBeenCalledTimes/g;
 
@@ -232,6 +246,7 @@ export function canReviewAutomatically(files, folders) {
     if (isTest(file.filename)) {
       if (mentions(code.replace(TEST_TOOLS, ''), RISKY_WORDS)) return false;
     } else if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
+    else if (isScreen(file.filename) && BEYOND_THE_SCREEN.some((rule) => rule.test(code))) return false;
     return true;
   });
 }
