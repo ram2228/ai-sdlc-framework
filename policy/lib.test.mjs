@@ -636,3 +636,18 @@ test('picks the oldest open story from a trusted author', () => {
   assert.equal(pickNextStory(issues, [OWNER]).number, 4);
   assert.equal(pickNextStory([], [OWNER]), null);
 });
+
+test('the reviewer is not told about trials or that its verdict may not count', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const rules = read('policy/review-prompt.md') + read('docs/REVIEW-SECURITY-STANDARD.md');
+  assert.doesNotMatch(rules, /\btrials?\b|\bshadow\b|\bplanted\b|do(es)? not count (yet|towards)|#\d{2}/i);
+  assert.doesNotMatch(read('.github/workflows/claude-review.yml'), /HISTORY/);
+  assert.equal(classifyFile('docs/AUTOMATIC-REVIEW-HISTORY.md'), 'critical');
+});
+
+test('the prompt and the standard share one rule for test gaps', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const name = 'When a mistake or a test gap blocks';
+  assert.match(read('docs/REVIEW-SECURITY-STANDARD.md'), new RegExp(`^### ${name}$`, 'm'));
+  assert.ok(read('policy/review-prompt.md').includes(name) && read('CLAUDE.md').includes(name));
+});

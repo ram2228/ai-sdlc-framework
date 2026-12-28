@@ -10,7 +10,7 @@ const RULES = [
   ['critical', /^policy\//],
   ['critical', /^(.*\/)?(CLAUDE(\.local)?|AGENTS)\.md$/i],
   ['critical', /^(.*\/)?(\.claude\/|\.mcp\.json$)/],
-  ['critical', /^docs\/(DELIVERY-PROCESS|REVIEW-SECURITY-STANDARD)\.md$/],
+  ['critical', /^docs\/(DELIVERY-PROCESS|REVIEW-SECURITY-STANDARD|AUTOMATIC-REVIEW-HISTORY)\.md$/],
   ['critical', /(^|\/)(\.env|\.gitleaks|\.trivyignore|\.npmrc)/],
   // High: identity, personal data, schema, dependencies and runtime set-up.
   ['high', /(auth|login|session|password|permission|role|privacy|consent|token|credential|secur|account|user|profile|upload)/i],
