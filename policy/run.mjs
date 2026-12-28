@@ -12,6 +12,7 @@ import {
   parseAutomaticReview,
   parseDecisions,
   pickNextStory,
+  NEEDS_INDEPENDENT,
   protectedPaths,
   storyFingerprint,
 } from './lib.mjs';
@@ -288,11 +289,12 @@ async function checkAutomaticReview() {
   if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');
   if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
   if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
+  const result = !problems.length ? 'approve' : problems.every((p) => p === NEEDS_INDEPENDENT) ? 'no blocking problem found, but an independent review is needed,' : 'revise';
   const shadow = config.automaticReview !== 'active';
   const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
   await comment(
     NUMBER,
-    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${problems.length ? 'revise' : 'approve'} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
+    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${result} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
   );
   if (problems.length) throw new Error(problems.join(' '));
 }
