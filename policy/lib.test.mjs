@@ -334,10 +334,20 @@ test('screen code that reaches beyond the screen is left to the independent revi
     "window.postMessage(payload, '*')", 'postMessage(x)', 'socket.send(x)', 'new WebSocket(x)', 'new EventSource(x)', 'new BroadcastChannel(x)', 'globalThis.x', 'const w = x ? window : y;', 'open(x)',
     "import x from 'left-pad';", "import '../other/x';", "import { api } from '../api';", "export * from 'x';", "import x from './../x';", 'import x from "react-dom";',
   ];
-  for (const line of never) {
-    assert.equal(page({ patch: `+ ${line}` }), false, `changed: ${line}`);
-    assert.equal(page({ text: line }), false, `elsewhere in the file: ${line}`);
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx']) {
+    for (const line of [...never, 'new Worker(x)']) {
+      assert.equal(page({ patch: `+ ${line}` }, path), false, `changed in ${path}: ${line}`);
+      assert.equal(page({ text: line }, path), false, `elsewhere in ${path}: ${line}`);
+    }
   }
+  const tools = "import { render, screen } from '@testing-library/react';\nimport { expect, test, vi } from 'vitest';\nimport { App } from './App';";
+  assert.equal(page({ patch: "+ await screen.findByText('1 gate');", text: tools }, 'web/src/App.test.tsx'), true);
+  assert.equal(page({ patch: '+ expect(document.activeElement).toBe(document.body);', text: `${tools}\nnew Promise(() => {}); new Response(null);` }, 'web/src/App.test.tsx'), true);
+  for (const line of ['document.body.innerText = x', 'document.body = x', "document.body['x']", 'document.body?.append(x)', 'document.activeElement!.remove()', 'document.cookie']) {
+    assert.equal(page({ text: line }, 'web/src/App.test.tsx'), false, line);
+  }
+  assert.equal(page({ text: 'document.body' }), false, 'only in tests');
+  assert.equal(page({ text: tools }), false, 'test tools do not belong in the code itself');
   for (const line of ["import { useState } from 'react';", "import { Row } from './Row';", "throw new Error('No gates')", 'new Set(names)', '(element: HTMLElement | null) => element?.focus()', '<button onClick={hide}>Hide</button>']) {
     assert.equal(page({ patch: `+ ${line}`, text: line }), true, line);
   }

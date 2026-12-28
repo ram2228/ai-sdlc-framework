@@ -226,8 +226,9 @@ const BEYOND_THE_SCREEN = [
 ];
 const isScreen = (path) => /\.tsx?$/.test(path);
 
-// Names from the test tools that would match by accident.
-const TEST_TOOLS = /\buserEvent\b|user-event|toHaveBeenCalledTimes/g;
+// What page tests normally use, and what would match by accident.
+const TEST_TOOLS =
+  /\b(from|import)\s*['"](vitest|@testing-library\/(react|user-event|jest-dom(\/vitest)?))['"]|\buserEvent\b|toHaveBeenCalledTimes|\bnew (Response|Promise)\b|\bdocument\.(activeElement|body)\b(?!\s*[?!]?\s*[.[=])/g;
 
 // Only folders the owner has listed as low risk. Without a list, nothing qualifies.
 const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/$/.test(folder) && path.startsWith(folder)) && !path.includes('..');
@@ -242,12 +243,12 @@ export function canReviewAutomatically(files, folders) {
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
     if (paths.some((p) => !inFolder(p, folders) || mentions(p, RISKY_WORDS))) return false;
     if (needsText(file) && !file.text) return false;
-    const code = `${file.patch}\n${file.text ?? ''}`;
-    if (isTest(file.filename)) {
-      if (mentions(code.replace(TEST_TOOLS, ''), RISKY_WORDS)) return false;
-    } else if (READS_DATA.test(code) || mentions(code, RISKY_WORDS) || mentions(file.patch, WAITING_WORDS)) return false;
-    else if (isScreen(file.filename) && BEYOND_THE_SCREEN.some((rule) => rule.test(code))) return false;
-    return true;
+    const test = isTest(file.filename);
+    const text = `${file.patch}\n${file.text ?? ''}`;
+    const code = test ? text.replace(TEST_TOOLS, '') : text;
+    if (mentions(code, RISKY_WORDS) || (isScreen(file.filename) && BEYOND_THE_SCREEN.some((rule) => rule.test(code)))) return false;
+    // Page tests wait for the page and use names such as "findByText", so these two are only for the code itself.
+    return test || !(READS_DATA.test(code) || mentions(file.patch, WAITING_WORDS));
   });
 }
 
