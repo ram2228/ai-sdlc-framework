@@ -365,6 +365,8 @@ test('finds the local files that a file uses', () => {
   const uses = (text) => localImports('a/App.tsx', text, paths);
   assert.deepEqual(uses("import { useState } from 'react';\nimport { One } from './One';\nimport './deep/Three';"), ['a/One.tsx', 'a/deep/Three.tsx']);
   assert.deepEqual(uses('export * from "./one"; export{a}from\'./One.tsx\'\nimport type { T } from\n  "./Seven.test";'), ['a/one.ts', 'a/One.tsx', 'a/Seven.test.tsx']);
+  assert.deepEqual(uses("import { test } from 'vitest'; import { render } from '@testing-library/react';"), []);
+  for (const spec of ['@/One', '@shared/One', 'a/One', '#one', '/a/One', 'left-pad', 'react-dom', 'React']) assert.deepEqual(uses(`import '${spec}';`), [null], spec);
   // Two files could be meant, a folder, no TypeScript, missing, other upper and lower case, or a way of loading that is not known.
   for (const spec of ['./Two', './list', './list/', './Four', './Four.js', './Five', './Six.css', './None', './ONE', './One?raw', './deep/../One', './/One', '././One', '../a/One', '..deep/Three', './\\u004fne', '.', './']) {
     assert.deepEqual(uses(`import '${spec}';`), [null], spec);
@@ -391,6 +393,20 @@ test('every local file that a change uses must pass the same rules', () => {
   assert.equal(allowed({ 'web/src/App.tsx': app, 'web/src/Row.tsx': "import './App';" }), true, 'two files that use each other');
   const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`web/src/Row${i || ''}.tsx`, `import './Row${i + 1}';`]));
   assert.equal(allowed({ ...many, 'web/src/Row60.tsx': 'x' }), false, 'too many files');
+});
+
+test('a helper outside the listed folder is refused, however it is imported', () => {
+  const folders = ['sample-app/web/src/'];
+  const secret = "export function getPrivateData() {\n  return fetch('/api/private-data').then((r) => r.text());\n}";
+  const panel = 'sample-app/web/src/Panel.tsx';
+  const page = (line, over = {}) => changed(panel, { text: `${line}\nexport function Panel() {\n  return <div>{getPrivateData()}</div>;\n}`, ...over });
+  const source = repository({ [panel]: 'x', 'sample-app/web/shared/secret.ts': secret, 'sample-app/web/src/secret.ts': secret });
+  const lines = [
+    "import { getPrivateData } from '../shared/secret';", "import { getPrivateData } from '@/shared/secret';", "import { getPrivateData } from '@shared/secret';", "import { getPrivateData } from 'shared/secret';",
+    "import { getPrivateData } from '#secret';", "import { getPrivateData } from '/shared/secret';", "export { getPrivateData } from '../shared/secret';", "const loader = await import('../shared/secret');", "const loader = import(`./${name}`);", "import { getPrivateData } from './secret';",
+  ];
+  for (const line of lines) assert.equal(canReviewIn([page(line)], folders, source), false, line);
+  assert.equal(canReviewIn([page('const getPrivateData = () => 1;')], folders, source), true, 'the page itself is fine');
 });
 
 test('a test may use a page that loads data, but a screen may not start to use one', () => {

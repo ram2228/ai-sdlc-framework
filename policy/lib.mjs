@@ -238,10 +238,13 @@ const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/
 // What an import without an extension could mean. If more than one of these files exists, it is not clear which one is used.
 const ENDINGS = ['', '.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mjs', '.mts', '.cjs', '.cts', '.json', '.css'];
 
-// The local files that a file imports or passes on, as paths. null = cannot be told for certain.
+// The only packages that code or tests may use. Any other name could be a package or an alias for a local file.
+const PACKAGES = /^(react|vitest|@testing-library\/(react|user-event|jest-dom(\/vitest)?))$/;
+
+// The local files that a file imports or passes on, as paths. null = cannot be told for certain, and the caller must refuse it.
 // paths = the ordinary files in the repository. Folders ("./list" for "./list/index.ts") are not followed, so they give null.
 export function localImports(path, text, paths) {
-  const specs = [...text.matchAll(/\b(?:from|import)\s*(['"])(.*?)\1/g)].map((m) => m[2]).filter((spec) => spec.startsWith('.'));
+  const specs = [...text.matchAll(/\b(?:from|import)\s*(['"])(.*?)\1/g)].map((m) => m[2]).filter((spec) => !PACKAGES.test(spec));
   return specs.map((spec) => {
     if (!/^\.\/[\w-]+([./][\w-]+)*$/.test(spec)) return null;
     const base = path.replace(/[^/]*$/, '') + spec.slice(2);
@@ -262,8 +265,9 @@ function usesOnlyCheckedFiles(files, folders, source = { paths: new Set(), texts
   while (todo.length) {
     const { path, screen } = todo.pop();
     for (const used of localImports(path, textOf(path), source.paths)) {
-      const text = used && textOf(used);
-      if (!text) return false;
+      // Not known which file, or its text could not be read.
+      if (used === null || !textOf(used)) return false;
+      const text = textOf(used);
       const key = `${screen} ${used}`;
       if (seen.has(key)) continue;
       seen.add(key);

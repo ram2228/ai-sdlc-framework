@@ -360,6 +360,10 @@ test('a change qualifies only if every file it uses can be read and is harmless'
     'text is not the listed file': [uses(good, tree({ sha: 'c'.repeat(40) })), false],
     'a link in place of a file': [uses(good, tree({ mode: '120000' })), false],
     'cut-off list of files': [uses(good, tree({}, true)), false],
+    'more files than are read, with a risky one at the end': [(g) => {
+      g.text = Array.from({ length: 49 }, (_, i) => `import './Part${i}';`).join('\n');
+      g.others = Object.fromEntries(Array.from({ length: 121 }, (_, i) => [`web/src/Part${i}.tsx`, i < 48 ? 'x' : i < 120 ? `import './Part${i + 1}';` : 'localStorage.x']));
+    }, false],
     'broken answer': [uses(good, (g) => { g.tree = {}; }), false],
   };
   await Promise.all(Object.entries(cases).map(async ([name, [change, merged]]) => assert.equal(Boolean((await runPolicy({ change })).merge), merged, name)));

@@ -158,7 +158,9 @@ async function loadSource(files, ref) {
     const paths = new Set(blobs.keys());
     const texts = new Map(files.map((f) => [f.filename, f.text]));
     let todo = [...texts.keys()];
-    while (todo.length && texts.size < 100) {
+    while (todo.length) {
+      // Never hand over a part. The rules allow fewer files than this anyway.
+      if (texts.size > 100) return undefined;
       const used = new Set(todo.flatMap((path) => localImports(path, texts.get(path) ?? '', paths)));
       todo = [...used].filter((path) => path && !texts.has(path));
       await Promise.all(todo.map(async (path) => texts.set(path, await readExact({ filename: path, sha: blobs.get(path) }, ref))));
