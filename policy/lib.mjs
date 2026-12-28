@@ -173,8 +173,9 @@ const NOT_AUTOMATIC = [
   /(^|\/)(shared|common|core|libs?|utils?|helpers?|hooks|services?)\/|(utils?|helpers?|shared|common)\.\w+$/i,
   /(^|\/)use[A-Z]\w*\.tsx?$/,
 ];
-// The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
-const TRIED = /\.(java|tsx?)$/;
+// Another language needs its own trial first, and a way to follow what a file uses. A Java file can use
+// any class in its package without naming the file, so Java is left out.
+const TRIED = /(?<!\.d)\.tsx?$/;
 const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|Tests?\.java$/.test(path);
 
 // Code that calls the database layer can return a record to the wrong person. Two reviews by the same
@@ -223,8 +224,9 @@ const BEYOND_THE_SCREEN = [
   /\b(postMessage|open|send|sendBeacon)\s*\(/,
   // Only React and files in the same folder or below. Anything else may bring any of the above.
   /\b(from|import)\s*['"](?!(react|\.\/(?!.*\.\.)[^'"]*)['"])/,
+  // A comment inside an import could hide it from the check of local files, and "import.meta" can load files by pattern.
+  /\b(from|import)\s*\/[*/]|\bimport\s*\.\s*meta\b/,
 ];
-const isScreen = (path) => /\.tsx?$/.test(path);
 
 // What page tests normally use, and what would match by accident.
 const TEST_TOOLS =
@@ -233,23 +235,70 @@ const TEST_TOOLS =
 // Only folders the owner has listed as low risk. Without a list, nothing qualifies.
 const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/$/.test(folder) && path.startsWith(folder)) && !path.includes('..');
 
-export function canReviewAutomatically(files, folders) {
+// What an import without an extension could mean. If more than one of these files exists, it is not clear which one is used.
+const ENDINGS = ['', '.ts', '.tsx', '.d.ts', '.js', '.jsx', '.mjs', '.mts', '.cjs', '.cts', '.json', '.css'];
+
+// The local files that a file imports or passes on, as paths. null = cannot be told for certain.
+// paths = the ordinary files in the repository. Folders ("./list" for "./list/index.ts") are not followed, so they give null.
+export function localImports(path, text, paths) {
+  const specs = [...text.matchAll(/\b(?:from|import)\s*(['"])(.*?)\1/g)].map((m) => m[2]).filter((spec) => spec.startsWith('.'));
+  return specs.map((spec) => {
+    if (!/^\.\/[\w-]+([./][\w-]+)*$/.test(spec)) return null;
+    const base = path.replace(/[^/]*$/, '') + spec.slice(2);
+    const found = ENDINGS.map((ending) => base + ending).filter((name) => paths.has(name));
+    return found.length === 1 && TRIED.test(found[0]) ? found[0] : null;
+  });
+}
+
+// A harmless screen could hand the risky work to a file that is not part of the change. So every local file it uses,
+// directly or through other files, must pass the same rules in full.
+// source = { paths, texts }: the ordinary files in the repository, and the exact text of the ones that are used.
+const MAX_USED_FILES = 50;
+function usesOnlyCheckedFiles(files, folders, source = { paths: new Set(), texts: new Map() }) {
+  const own = new Map(files.map((f) => [f.filename, f.text]));
+  const textOf = (path) => own.get(path) ?? source.texts.get(path);
+  const todo = files.map((f) => ({ path: f.filename, screen: !isTest(f.filename) }));
+  const seen = new Set();
+  while (todo.length) {
+    const { path, screen } = todo.pop();
+    for (const used of localImports(path, textOf(path), source.paths)) {
+      const text = used && textOf(used);
+      if (!text) return false;
+      const key = `${screen} ${used}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (seen.size > MAX_USED_FILES) return false;
+      // A test may use a page that loads data. A screen may not start to use one without an independent look.
+      if (screen && (isTest(used) || mentions(text, WAITING_WORDS))) return false;
+      if (!own.has(used) && !isHarmless(used, text, folders)) return false;
+      todo.push({ path: used, screen });
+    }
+  }
+  return true;
+}
+
+function isHarmless(path, text, folders) {
+  if (!['routine', 'normal'].includes(classify([{ filename: path, patch: text, changes: 1 }]))) return false;
+  if (!TRIED.test(path) || NOT_AUTOMATIC.some((rule) => rule.test(path)) || !inFolder(path, folders)) return false;
+  const code = isTest(path) ? text.replace(TEST_TOOLS, '') : text;
+  if (mentions(path, RISKY_WORDS) || mentions(code, RISKY_WORDS) || BEYOND_THE_SCREEN.some((rule) => rule.test(code))) return false;
+  return isTest(path) || !READS_DATA.test(code);
+}
+
+export function canReviewAutomatically(files, folders, source) {
   if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files) || !isSmall(files)) return false;
-  return files.every((file) => {
+  const harmless = files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
     // What a removed file did elsewhere cannot be seen in the change.
     if (file.status === 'removed') return false;
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
     if (paths.some((p) => !inFolder(p, folders) || mentions(p, RISKY_WORDS))) return false;
-    if (needsText(file) && !file.text) return false;
-    const test = isTest(file.filename);
-    const text = `${file.patch}\n${file.text ?? ''}`;
-    const code = test ? text.replace(TEST_TOOLS, '') : text;
-    if (mentions(code, RISKY_WORDS) || (isScreen(file.filename) && BEYOND_THE_SCREEN.some((rule) => rule.test(code)))) return false;
-    // Page tests wait for the page and use names such as "findByText", so these two are only for the code itself.
-    return test || !(READS_DATA.test(code) || mentions(file.patch, WAITING_WORDS));
+    if (!file.text || !isHarmless(file.filename, `${file.patch}\n${file.text}`, folders)) return false;
+    // Page tests wait for the page, so this is only for the code itself.
+    return isTest(file.filename) || !mentions(file.patch, WAITING_WORDS);
   });
+  return harmless && usesOnlyCheckedFiles(files, folders, source);
 }
 
 const REVIEW_TITLE = /^claude review number=(\d+) sha=([0-9a-f]{40}) story=([0-9a-f]{64})$/;
@@ -263,8 +312,26 @@ export function parseAutomaticReview(run, { defaultBranch, reviewWorkflow }) {
   const match = REVIEW_TITLE.exec(run.display_title ?? '');
   if (!match || run.event !== 'workflow_dispatch' || run.head_branch !== defaultBranch) return null;
   if (run.path?.split('@')[0] !== `.github/workflows/${reviewWorkflow}`) return null;
-  const verdict = run.status !== 'completed' ? 'pending' : run.conclusion === 'success' ? 'approve' : 'revise';
-  return { number: Number(match[1]), sha: match[2], story: match[3], verdict, runNumber: run.run_number };
+  // Running the same run again replaces its old answer, which may have been "revise". So only a first attempt can approve.
+  const approved = run.conclusion === 'success' && run.run_attempt === 1;
+  const verdict = run.status !== 'completed' ? 'pending' : approved ? 'approve' : 'revise';
+  return { number: Number(match[1]), sha: match[2], story: match[3], verdict, runNumber: run.run_number, rules: run.head_sha };
+}
+
+// One review can miss what the next one finds, so two separate runs must approve the same commit and story, both with the
+// rules that are on the default branch now. Any other ending of any run is a "revise" that later runs cannot take away.
+// Returns approve, revise, pending, or null when another review is needed.
+export const NEEDED_APPROVALS = 2;
+// The default branch may move on between reviews. This stops an endless series of them.
+export const MAX_REVIEWS = 6;
+export function automaticResult(reviews, { number, sha, story, rules }) {
+  if (!story || !rules) return null;
+  const about = reviews.filter((r) => r.number === number && r.sha === sha && r.story === story);
+  if (about.some((r) => !['approve', 'pending'].includes(r.verdict))) return 'revise';
+  if (about.some((r) => r.verdict === 'pending')) return 'pending';
+  const runs = new Set(about.filter((r) => r.rules === rules).map((r) => r.runNumber));
+  if (runs.size >= NEEDED_APPROVALS) return 'approve';
+  return about.length >= MAX_REVIEWS ? 'revise' : null;
 }
 
 // Numbers the lines under "Acceptance criteria" in a story: C1, C2 and so on. Indented lines belong to the line above.
@@ -317,15 +384,15 @@ export function checkReview(text, sha, expected) {
   return problems;
 }
 
-// automatic = { mode, folders, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
-export function evaluate({ number, sha, files, decisions, automatic = { mode: 'off', reviews: [] } }) {
+// automatic = { mode, folders, reviews, story, rules }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
+// source = the files in the repository that the change uses, see usesOnlyCheckedFiles.
+export function evaluate({ number, sha, files, source, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
     PR_KINDS.map((kind) => [kind, latestVerdict(decisions, { kind, number, sha })?.verdict ?? null]),
   );
-  const eligible = canReviewAutomatically(files, automatic.folders);
-  const automaticVerdict =
-    automatic.reviews.filter((r) => r.number === number && r.sha === sha && r.story === automatic.story).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
+  const eligible = canReviewAutomatically(files, automatic.folders, source);
+  const automaticVerdict = automaticResult(automatic.reviews, { number, sha, story: automatic.story, rules: automatic.rules });
   // The owner's recorded result always comes first. The automatic one only fills a gap.
   if (automatic.mode === 'active' && eligible && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
     verdicts['independent-review'] = 'approve';

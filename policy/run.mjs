@@ -10,6 +10,7 @@ import {
   isManifest,
   isReviewLink,
   isSmall,
+  localImports,
   needsText,
   nextFixStep,
   parseAutomaticReview,
@@ -60,11 +61,13 @@ async function loadDecisions(branch) {
 
 async function loadAutomatic(branch, pr) {
   if (config.automaticReview === 'off') return { mode: 'off', reviews: [] };
+  // The commit with the rules of today. A review that used older rules is not an approval.
+  const { sha: rules } = await gh('GET', `/commits/${branch}`);
   const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
   // Without a trusted story there is nothing to review against.
   const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
-  return { mode: config.automaticReview, folders: config.automaticFolders, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
+  return { mode: config.automaticReview, folders: config.automaticFolders, story, rules, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function latestCi(sha) {
@@ -143,6 +146,29 @@ async function readExact(file, ref) {
   }
 }
 
+// The local files that a small change uses, directly or through other files, with their exact text.
+// On any doubt it returns less or nothing, and then there is no automatic review.
+async function loadSource(files, ref) {
+  if (!isSmall(files) || !files.every((f) => f.text)) return undefined;
+  try {
+    const { tree, truncated } = await gh('GET', `/git/trees/${ref}?recursive=1`);
+    if (truncated) return undefined;
+    // Only ordinary files. A link or a submodule could point anywhere.
+    const blobs = new Map(tree.filter((e) => e.type === 'blob' && /^100/.test(e.mode)).map((e) => [e.path, e.sha]));
+    const paths = new Set(blobs.keys());
+    const texts = new Map(files.map((f) => [f.filename, f.text]));
+    let todo = [...texts.keys()];
+    while (todo.length && texts.size < 100) {
+      const used = new Set(todo.flatMap((path) => localImports(path, texts.get(path) ?? '', paths)));
+      todo = [...used].filter((path) => path && !texts.has(path));
+      await Promise.all(todo.map(async (path) => texts.set(path, await readExact({ filename: path, sha: blobs.get(path) }, ref))));
+    }
+    return { paths, texts };
+  } catch {
+    return undefined;
+  }
+}
+
 // Adds the full text of dependency manifests, before and after, so new libraries can be found.
 // Small changes also get the full text of their code files, to see what the code is about.
 async function withText(files, pr) {
@@ -182,9 +208,10 @@ async function assess(number, branch) {
     latestCi(sha),
     loadAutomatic(branch, pr),
   ]);
+  const source = await loadSource(files, sha);
   const ci = checks.state;
   await reportChecks(sha, checks);
-  const result = evaluate({ number, sha, files, decisions, automatic });
+  const result = evaluate({ number, sha, files, source, decisions, automatic });
   const waiting = [...result.missing, ...result.rejected.map((k) => `${k} said revise`)].join(', ') || 'a decision that is being recorded';
   const description = result.allowed ? `Risk ${result.risk}: all decisions recorded` : `Risk ${result.risk}: waiting for ${waiting}`;
   await gh('POST', `/statuses/${sha}`, {
@@ -192,7 +219,7 @@ async function assess(number, branch) {
     context: config.statusContext,
     description: description.slice(0, 140),
   });
-  console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci}`);
+  console.log(`#${number} ${sha.slice(0, 7)} | ${description} | CI ${ci} | automatic: ${result.eligible ? 'eligible' : 'not eligible'}, ${result.automaticVerdict ?? 'needs a review'}`);
   const byClaude = pr.head.repo?.full_name === repo && pr.head.ref.startsWith('claude/');
   const about = (item) => item.number === number;
   // Every input of this judgement, to compare it with another reading.
@@ -209,6 +236,7 @@ async function evaluatePr(number, branch) {
   const { pr, sha, result, ci, automatic } = first;
   const sameRepo = pr.head.repo?.full_name === repo;
   if (automatic.mode !== 'off' && automatic.story && result.eligible && sameRepo && !pr.draft && ci === 'success' && !result.automaticVerdict) {
+    // One at a time: the second review starts only after the first has approved.
     await dispatch(config.reviewWorkflow, branch, { number: String(number), sha, story: automatic.story });
     // In active mode, wait for the automatic review before asking the owner for anything.
     if (automatic.mode === 'active') return;
@@ -307,7 +335,7 @@ async function checkAutomaticReview() {
   const problems = checkReview(text, sha, story.criteria.map((c) => c.id));
   if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');
   if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
-  if (!canReviewAutomatically(files, config.automaticFolders)) problems.push('This change is not allowed to use automatic review.');
+  if (!canReviewAutomatically(files, config.automaticFolders, await loadSource(files, pr.head.sha))) problems.push('This change is not allowed to use automatic review.');
   const result = !problems.length ? 'approve' : problems.every((p) => p === NEEDS_INDEPENDENT) ? 'no blocking problem found, but an independent review is needed,' : 'revise';
   const shadow = config.automaticReview !== 'active';
   const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
