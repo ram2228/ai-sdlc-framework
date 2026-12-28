@@ -34,15 +34,19 @@ The answer is **approve** or **revise**, for one exact commit.
 - **Something extra** in the code that the story did not ask for and that a user would notice.
 - **One of three facts about the tests:**
   1. A criterion has no test at all that checks its result.
-  2. A value that the page gives has only one value in all the tests together, so a fixed value could go unnoticed. This means texts, numbers, yes/no values and lists, not functions. Two lists are different as soon as their content is different. If the story itself fixes the value, one is enough.
+  2. A value that the page gives to the changed code is the same in every test, so a fixed value could go unnoticed. Count it like this:
+     - Look at each input that the changed code receives from the page or from loaded data: a text, a number, a yes/no value or a list. Functions, and values that arise inside the code or the test, do not count.
+     - Collect what the tests really pass in for this input, over all tests of the changed code, also through helper functions and tables of cases. The same content passed twice is one value, whatever it is called.
+     - Two lists are different when their entries, the number of entries or the order differ.
+     - One value is a blocker, two or more are enough. If the story itself fixes the value, one is enough.
   3. An existing test or check was removed or made weaker, and the story did not ask for that.
 - **In high and critical changes, also a missing test** for a rule about access, data, approval or outside input. The notes below do not apply to such a test.
 
-**These are notes and do not block:**
+**These are notes and do not block.** None of them excuses a wrong result or something unsafe in the code that is really there:
 
 - Any other gap in the tests, for example a limit or a step that no test reaches. This also holds when someone can describe a wrong version of the code that all tests would accept. There is always one more such version, so it cannot decide. The code that is really there decides.
-- How special characters and writing systems behave, such as emoji or letters with unusual capitals, unless the story speaks about them.
-- Inputs that the story rules out, and what only a test can do but not a person in a real browser.
+- A missing test for unusual characters, such as emoji or letters with special capitals. If the code really gives a wrong result for an input that the story allows, that is a mistake in the code and blocks.
+- Inputs that the story rules out, and results that no person could ever get in a real browser. How a mistake was shown does not matter: if a person can get the wrong result too, it blocks.
 - Style, and how the code works inside.
 
 The price of this rule: a change with correct code and weak tests can pass, and a later change could then break that code without a test noticing.
