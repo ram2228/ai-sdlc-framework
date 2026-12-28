@@ -47,7 +47,7 @@ export function App() {
         {gates?.map((gate) => (
           <li key={gate.position}>
             <strong>{gate.name}</strong>
-            <span>{gate.question}</span>
+            <span>{gate.question.trim() ? gate.question : 'No question yet.'}</span>
           </li>
         ))}
       </ol>

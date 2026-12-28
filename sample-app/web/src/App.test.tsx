@@ -94,3 +94,14 @@ test('says so when the API fails, and shows no count', async () => {
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
+
+test('says so when a gate has no question, and leaves the others as they are', async () => {
+  respondWith(() => Response.json([{ ...gate(1), question: '' }, { ...gate(2), question: '  ' }, gate(3)]));
+  render(<App />);
+  await screen.findByText('3 gates');
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Gate 1No question yet.',
+    'Gate 2No question yet.',
+    'Gate 3Question 3?',
+  ]);
+});
