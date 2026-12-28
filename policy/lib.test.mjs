@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   acceptanceCriteria,
+  automaticResult,
   canReviewAutomatically as canReviewIn,
   changesArchitecture,
   checkReview,
@@ -10,7 +11,9 @@ import {
   classifyFile,
   evaluate,
   isReviewLink,
+  localImports,
   MAX_AUTOMATIC_LINES,
+  MAX_REVIEWS,
   nextFixStep,
   parseAutomaticReview,
   parseDecisions,
@@ -255,7 +258,9 @@ test('a decision for another pull request does not count', () => {
 const changed = (filename, over = {}) => ({ filename, status: 'modified', patch: '+x', changes: 1, text: 'x', ...over });
 
 // Lists the folders of the files themselves, so that these tests reach the other rules.
-const canReviewAutomatically = (files) => canReviewIn(files, files.map((f) => `${f.filename.split('/')[0]}/`));
+const canReviewAutomatically = (files, source) => canReviewIn(files, files.map((f) => `${f.filename.split('/')[0]}/`), source);
+// The repository: every file with its text.
+const repository = (texts) => ({ paths: new Set(Object.keys(texts)), texts: new Map(Object.entries(texts)) });
 
 test('only listed folders can use the automatic review', () => {
   const folders = ['web/src/'];
@@ -271,7 +276,7 @@ test('only listed folders can use the automatic review', () => {
 });
 
 test('automatic review is only for readable, low-risk changes', () => {
-  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/gateText.ts', 'api/src/main/java/x/Gate.java']) {
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx', 'web/src/gateText.ts']) {
     assert.equal(canReviewAutomatically([changed(path)]), true, path);
   }
   const never = [
@@ -279,7 +284,7 @@ test('automatic review is only for readable, low-risk changes', () => {
     'pyproject.toml', 'requirements-dev.txt', 'yarn.lock', 'composer.json', 'go.mod', 'web/Dockerfile', 'compose.yaml', 'docker-compose.yml',
     'infra/main.ts', 'main.tf', 'deploy/run.ts', 'scripts/backup.sh', 'db/migration/V2.sql', 'src/db/schema.ts', 'db/seeds/users.ts',
     'src/LoginPage.tsx', 'src/permissions.ts', 'src/crypto.ts', 'src/UserProfile.tsx', 'dist/app.js', 'vendor/x.js', 'lib/x.min.js',
-    'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'web/src/styles.css', 'README.md', 'LICENSE',
+    'api/src/main/java/x/Gate.java', 'web/src/types.d.ts', 'app/models.py', 'app/Http/Orders.php', 'web/src/old.js', 'web/index.html', 'web/src/styles.css', 'README.md', 'LICENSE',
     'web/vite.config.ts', 'web/eslint.config.js', 'web/tsconfig.json', '.editorconfig',
     'web/src/shared/Row.tsx', 'web/src/utils/text.ts', 'web/src/hooks/useGates.ts', 'web/src/useGates.ts', 'web/src/textUtils.ts', 'web/src/services/gates.ts',
   ];
@@ -287,7 +292,7 @@ test('automatic review is only for readable, low-risk changes', () => {
 });
 
 test('code that calls the database layer stays normal, but the automatic review cannot clear it', () => {
-  const service = (patch) => [changed('api/src/main/java/x/GateService.java', { patch })];
+  const service = (patch) => [changed('web/src/gateList.ts', { patch })];
   for (const patch of ['+ return gateRepository.findById(id).orElseThrow();', '+ return gates.findById(id);', '+ return gates.findAll();', '+ private final GateDao dao;', '     gates.findByName(\n+      name)']) {
     assert.equal(classify(service(patch)), 'normal', patch);
     assert.equal(canReviewAutomatically(service(patch)), false, patch);
@@ -310,7 +315,7 @@ test('the automatic review covers small changes only', () => {
 });
 
 test('time, money, parallel work and access are left to the independent review', () => {
-  const allowed = (over, path = 'api/src/main/java/x/Gate.java') => canReviewAutomatically([changed(path, over)]);
+  const allowed = (over, path = 'web/src/gateText.ts') => canReviewAutomatically([changed(path, over)]);
   const never = [
     'LocalDate today = after.atZone(zone).toLocalDate();', 'import java.time.*;', 'const DUE_DATE = 1;', 'Date.now()', 'System.currentTimeMillis()', 'setTimeout(run, 5)', 'const id = setInterval(refresh, 1000);', 'clearInterval(id)', 'requestAnimationFrame(draw)', 'debounce(run)', 'performance.now()', 'x.toLocaleDateString()', '@Scheduled(cron = x)',
     'BigDecimal sum', 'long totalAmount', 'price * 2', 'invoiceLines()', 'synchronized (this) {', 'import java.util.concurrent.ConcurrentHashMap;', 'new Thread(run)', 'items.parallelStream()',
@@ -327,12 +332,14 @@ test('time, money, parallel work and access are left to the independent review',
 });
 
 test('screen code that reaches beyond the screen is left to the independent review', () => {
-  const page = (over, path = 'web/src/App.tsx') => canReviewAutomatically([changed(path, over)]);
+  const source = repository({ 'web/src/App.tsx': 'x', 'web/src/Row.tsx': 'x' });
+  const page = (over, path = 'web/src/App.tsx') => canReviewAutomatically([changed(path, over)], source);
   const never = [
     "element.insertAdjacentHTML('beforeend', x)", 'element.setHTMLUnsafe(x)', 'document.write(x)', 'node.outerHTML = x', '<iframe srcDoc={x} />', '<a href={x}>', '<img src={x} />', "element.setAttribute('onclick', x)",
     "new Function('return 1')()", 'const run = Function(x);', "[].filter['constructor'](x)()", "import('./x')", "require('x')", 'eval(x)',
     "window.postMessage(payload, '*')", 'postMessage(x)', 'socket.send(x)', 'new WebSocket(x)', 'new EventSource(x)', 'new BroadcastChannel(x)', 'globalThis.x', 'const w = x ? window : y;', 'open(x)',
     "import x from 'left-pad';", "import '../other/x';", "import { api } from '../api';", "export * from 'x';", "import x from './../x';", 'import x from "react-dom";',
+    "import/**/'./x';", "export * from /* a */ './x';", "import a from // b\n'./x';", "import.meta.glob('./*.ts')", 'import . meta.env',
   ];
   for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx']) {
     for (const line of [...never, 'new Worker(x)']) {
@@ -351,6 +358,84 @@ test('screen code that reaches beyond the screen is left to the independent revi
   for (const line of ["import { useState } from 'react';", "import { Row } from './Row';", "throw new Error('No gates')", 'new Set(names)', '(element: HTMLElement | null) => element?.focus()', '<button onClick={hide}>Hide</button>']) {
     assert.equal(page({ patch: `+ ${line}`, text: line }), true, line);
   }
+});
+
+test('a comment, quotes or another spelling does not hide a forbidden name', () => {
+  const never = [
+    "parent.postMessage /* harmless comment */ (payload, '*');", 'parent.postMessage// x\n(payload);', 'postMessage?.(x)', 'postMessage.call(parent, x)', 'const say = postMessage;',
+    'socket.send/**/(x)', 'open /* x */ (x)', 'const go = open;', 'navigate.sendBeacon /**/ (x)', "require/**/('x')", 'Function/**/(x)()', 'const F = Function;', 'eval/**/(x)', 'new/**/WebSocket(x)', 'new// x\nWebSocket(x)', 'new (Socket)(x)', "import/**/('./x')", 'import// x\n("./x")',
+    '<a href/**/={x}>', "<a {...{ 'href': x }}>", '<a {...{ href }}>', '<a {...{ ["href"]: x }}>', '<form {...{ action }}>', '<form action/**/={x}>', "<form {...{ 'action': x }}>",
+    "parent['post' + 'Message'](x)", "target['post' + 'Message'](x)", "load()['se' + 'nd'](x)", 'top.name', 'opener?.focus()', 'frames[0]', 'parent/**/.name', "element['inner' + 'HTML'] = x", 'p\\u006fstMessage(x)', "x['\\x6fpen']",
+  ];
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx']) {
+    for (const line of never) assert.equal(canReviewAutomatically([changed(path, { text: `export function Panel() {\n  ${line}\n}` })]), false, `${path}: ${line}`);
+  }
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: 'document.body/**/.append(x)' })]), false);
+  for (const line of ["return ['a', 'b'];", '{ top: 0 }', '// The parent keeps the text.', 'names[index]', 'const newName = opening;', 'transaction = 1']) {
+    assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text: line })]), true, line);
+  }
+});
+
+test('finds the local files that a file uses', () => {
+  const paths = new Set(['a/One.tsx', 'a/one.ts', 'a/Two.ts', 'a/Two.js', 'a/deep/Three.tsx', 'a/list/index.ts', 'a/Four.js', 'a/Five.d.ts', 'a/Six.css', 'a/Seven.test.tsx']);
+  const uses = (text) => localImports('a/App.tsx', text, paths);
+  assert.deepEqual(uses("import { useState } from 'react';\nimport { One } from './One';\nimport './deep/Three';"), ['a/One.tsx', 'a/deep/Three.tsx']);
+  assert.deepEqual(uses('export * from "./one"; export{a}from\'./One.tsx\'\nimport type { T } from\n  "./Seven.test";'), ['a/one.ts', 'a/One.tsx', 'a/Seven.test.tsx']);
+  assert.deepEqual(uses("import { test } from 'vitest'; import { render } from '@testing-library/react';"), []);
+  for (const spec of ['@/One', '@shared/One', 'a/One', '#one', '/a/One', 'left-pad', 'react-dom', 'React']) assert.deepEqual(uses(`import '${spec}';`), [null], spec);
+  // Two files could be meant, a folder, no TypeScript, missing, other upper and lower case, or a way of loading that is not known.
+  for (const spec of ['./Two', './list', './list/', './Four', './Four.js', './Five', './Six.css', './None', './ONE', './One?raw', './deep/../One', './/One', '././One', '../a/One', '..deep/Three', './\\u004fne', '.', './']) {
+    assert.deepEqual(uses(`import '${spec}';`), [null], spec);
+  }
+});
+
+test('every local file that a change uses must pass the same rules', () => {
+  const folders = ['web/src/'];
+  const app = "import { Row } from './Row';";
+  const allowed = (texts, files = [changed('web/src/App.tsx', { text: app })]) => canReviewIn(files, folders, repository(texts));
+  assert.equal(allowed({ 'web/src/Row.tsx': 'export const Row = 1;' }), true);
+  assert.equal(canReviewIn([changed('web/src/App.tsx', { text: app })], folders), false, 'the repository is not known');
+  assert.equal(allowed({}), false, 'the file does not exist');
+  assert.equal(canReviewIn([changed('web/src/App.tsx', { text: app })], folders, { paths: new Set(['web/src/Row.tsx']), texts: new Map() }), false, 'its text could not be read');
+  const risky = ['localStorage.getItem(x)', "fetch('/api/x')", 'await load()', 'window.x', 'const dueDate = 1;', 'price * 2', 'userEmail', 'node.innerHTML = x', 'gateRepository.findAll()', "import x from 'left-pad';", 'const q = `SELECT name FROM gates`;'];
+  for (const line of risky) {
+    assert.equal(allowed({ 'web/src/Row.tsx': line }), false, `direct: ${line}`);
+    assert.equal(allowed({ 'web/src/Row.tsx': "export * from './Cell';", 'web/src/Cell.tsx': line }), false, `through another file: ${line}`);
+  }
+  // Files that never qualify by their name.
+  for (const name of ['useGates', 'utils', 'LoginPage', 'DueDate', 'Row.test']) {
+    assert.equal(allowed({ [`web/src/${name}.ts`]: 'x' }, [changed('web/src/App.tsx', { text: `import './${name}';` })]), false, name);
+  }
+  assert.equal(allowed({ 'web/src/App.tsx': app, 'web/src/Row.tsx': "import './App';" }), true, 'two files that use each other');
+  const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`web/src/Row${i || ''}.tsx`, `import './Row${i + 1}';`]));
+  assert.equal(allowed({ ...many, 'web/src/Row60.tsx': 'x' }), false, 'too many files');
+});
+
+test('a helper outside the listed folder is refused, however it is imported', () => {
+  const folders = ['sample-app/web/src/'];
+  const secret = "export function getPrivateData() {\n  return fetch('/api/private-data').then((r) => r.text());\n}";
+  const panel = 'sample-app/web/src/Panel.tsx';
+  const page = (line, over = {}) => changed(panel, { text: `${line}\nexport function Panel() {\n  return <div>{getPrivateData()}</div>;\n}`, ...over });
+  const source = repository({ [panel]: 'x', 'sample-app/web/shared/secret.ts': secret, 'sample-app/web/src/secret.ts': secret });
+  const lines = [
+    "import { getPrivateData } from '../shared/secret';", "import { getPrivateData } from '@/shared/secret';", "import { getPrivateData } from '@shared/secret';", "import { getPrivateData } from 'shared/secret';",
+    "import { getPrivateData } from '#secret';", "import { getPrivateData } from '/shared/secret';", "export { getPrivateData } from '../shared/secret';", "const loader = await import('../shared/secret');", "const loader = import(`./${name}`);", "import { getPrivateData } from './secret';",
+  ];
+  for (const line of lines) assert.equal(canReviewIn([page(line)], folders, source), false, line);
+  assert.equal(canReviewIn([page('const getPrivateData = () => 1;')], folders, source), true, 'the page itself is fine');
+});
+
+test('a test may use a page that loads data, but a screen may not start to use one', () => {
+  const loads = "useEffect(() => { fetch('/api/gates'); });";
+  const source = repository({ 'web/src/App.tsx': loads });
+  const uses = "import { App } from './App';";
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: uses })], source), true);
+  assert.equal(canReviewAutomatically([changed('web/src/Page.tsx', { text: uses })], source), false);
+  // The same when the page that loads data is part of the change, away from its changed lines.
+  const app = changed('web/src/App.tsx', { text: loads });
+  assert.equal(canReviewAutomatically([app, changed('web/src/App.test.tsx', { text: uses })], source), true);
+  assert.equal(canReviewAutomatically([app, changed('web/src/Page.tsx', { text: uses })], source), false);
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: uses })], repository({ 'web/src/App.tsx': 'localStorage.x' })), false, 'other rules still count');
 });
 
 test('loading code counts only near the change', () => {
@@ -373,7 +458,7 @@ test('tests are checked for risky subjects too', () => {
 test('without the full text of a code file there is no automatic review', () => {
   for (const text of [undefined, '']) assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text })]), false);
   assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: undefined })]), false);
-  assert.equal(canReviewAutomatically([changed('api/src/main/java/x/Gates.java', { text: 'gateRepository.findAll()' })]), false, 'database call elsewhere in the file');
+  assert.equal(canReviewAutomatically([changed('web/src/gateText.ts', { text: 'gateRepository.findAll()' })]), false, 'database call elsewhere in the file');
 });
 
 test('one excluded file excludes the whole pull request', () => {
@@ -455,9 +540,10 @@ test('finds every criterion in a story', () => {
 
 const reviewCtx = { defaultBranch: 'main', reviewWorkflow: 'claude-review.yml' };
 const STORY = storyFingerprint({ number: 3, title: 'T', body: 'B' });
+const RULES = 'd'.repeat(40);
 const reviewRun = (over = {}) => ({
   display_title: `claude review number=7 sha=${SHA} story=${STORY}`, path: '.github/workflows/claude-review.yml', event: 'workflow_dispatch',
-  head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 1, ...over,
+  head_branch: 'main', head_sha: RULES, status: 'completed', conclusion: 'success', run_number: 1, run_attempt: 1, ...over,
 });
 
 test('an automatic review counts only from its own workflow on the default branch', () => {
@@ -466,15 +552,47 @@ test('an automatic review counts only from its own workflow on the default branc
     assert.equal(parseAutomaticReview(reviewRun({ conclusion }), reviewCtx).verdict, 'revise', conclusion);
   }
   assert.equal(parseAutomaticReview(reviewRun({ status: 'in_progress', conclusion: null }), reviewCtx).verdict, 'pending');
+  for (const run_attempt of [2, 3, undefined, null, '1']) {
+    assert.equal(parseAutomaticReview(reviewRun({ run_attempt }), reviewCtx).verdict, 'revise', `attempt ${run_attempt}: an older answer may have been replaced`);
+  }
   for (const over of [{ path: '.github/workflows/evil.yml' }, { head_branch: 'claude/x' }, { event: 'push' }, { display_title: `claude review number=7 sha=${SHA.slice(0, 7)} story=${STORY}` }, { display_title: `claude review number=7 sha=${SHA}` }]) {
     assert.equal(parseAutomaticReview(reviewRun(over), reviewCtx), null, JSON.stringify(over));
   }
 });
 
+test('two separate runs must approve the same commit and story, with the rules of today', () => {
+  const at = { number: 7, sha: SHA, story: STORY, rules: RULES };
+  const one = (over = {}) => ({ ...at, verdict: 'approve', runNumber: 1, ...over });
+  const two = (over = {}) => one({ runNumber: 2, ...over });
+  const result = (reviews, over = {}) => automaticResult(reviews, { ...at, ...over });
+  assert.equal(result([one(), two()]), 'approve');
+  assert.equal(result([]), null);
+  assert.equal(result([one()]), null, 'only one');
+  assert.equal(result([one(), one()]), null, 'the same run twice');
+  for (const other of [{ sha: 'f'.repeat(40) }, { story: 'e'.repeat(64) }, { number: 8 }, { rules: 'c'.repeat(40) }, { rules: undefined }]) {
+    assert.equal(result([one(), two(other)]), null, JSON.stringify(other));
+  }
+  assert.equal(result([one(), two({ verdict: 'pending' })]), 'pending');
+  assert.equal(result([one(), two(), one({ runNumber: 3, verdict: 'pending' })]), 'pending');
+  // One "revise" stays, whether it came first, in the middle or last, and also when the rules were older.
+  for (const [i, over] of [[0], [1], [2], [1, { rules: 'c'.repeat(40) }]]) {
+    const reviews = [1, 2, 3].map((runNumber, j) => one({ runNumber, ...(i === j && { verdict: 'revise', ...over }) }));
+    assert.equal(result(reviews), 'revise', `position ${i}`);
+    assert.equal(result([...reviews, one({ runNumber: 4 }), one({ runNumber: 5, verdict: 'pending' })]), 'revise');
+  }
+  assert.equal(result([one(), two({ verdict: 'something new' })]), 'revise');
+  assert.equal(result([one(), two()], { story: null }), null, 'no trusted story');
+  assert.equal(result([one({ rules: undefined }), two({ rules: undefined })], { rules: undefined }), null, 'the rules are not known');
+  // Reviews with older rules never add up, and they do not go on for ever.
+  const old = (count) => Array.from({ length: count }, (_, i) => one({ runNumber: i + 1, rules: String(i) }));
+  assert.equal(result(old(MAX_REVIEWS - 1)), null);
+  assert.equal(result(old(MAX_REVIEWS)), 'revise');
+});
+
 test('an automatic approval counts in active mode only, and never for risky changes', () => {
-  const approve = [{ number: 7, sha: SHA, story: STORY, verdict: 'approve', runNumber: 1 }];
+  const approve = [1, 2].map((runNumber) => ({ number: 7, sha: SHA, story: STORY, rules: RULES, verdict: 'approve', runNumber }));
   const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
-    evaluate({ number: 7, sha, files, decisions, automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story } }).allowed;
+    evaluate({ number: 7, sha, files, decisions, automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story, rules: RULES } }).allowed;
   const app = [changed('web/src/App.tsx')];
   assert.equal(allowed('active', app), true);
   assert.equal(allowed('shadow', app), false);
@@ -482,7 +600,8 @@ test('an automatic approval counts in active mode only, and never for risky chan
   assert.equal(allowed('active', [changed('src/LoginPage.tsx')]), false);
   assert.equal(allowed('active', [changed('web/vite.config.ts')]), false);
   assert.equal(allowed('active', app, approve, [], 'f'.repeat(40)), false, 'new commit');
-  assert.equal(allowed('active', app, [...approve, { ...approve[0], verdict: 'revise', runNumber: 2 }]), false, 'newer revise');
+  assert.equal(allowed('active', app, [...approve, { ...approve[0], verdict: 'revise', runNumber: 3 }]), false, 'a third review said revise');
+  assert.equal(allowed('active', app, approve.slice(1)), false, 'only one approval');
   assert.equal(allowed('active', app, approve, [decision('independent-review', 'revise')]), false, 'owner said revise');
   assert.equal(allowed('active', app, approve, [decision('independent-review', 'pending')]), false, 'owner is deciding');
   for (const edited of [{ number: 3, title: 'T', body: 'B ' }, { number: 3, title: 't', body: 'B' }, { number: 4, title: 'T', body: 'B' }]) {

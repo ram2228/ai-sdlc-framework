@@ -34,10 +34,12 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
     sha: undefined, // the hash GitHub lists for the file; by default the right one
     decisions: [],
     ci: 'success',
-    reviews: [{
+    rules: 'd'.repeat(40), // the newest commit on main
+    others: {}, // other files in the repository, with their text
+    reviews: [1, 2].map((run_number) => ({
       display_title: `claude review number=7 sha=${SHA} story=${storyFingerprint(stories[3])}`, path: '.github/workflows/claude-review.yml',
-      event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 1,
-    }],
+      event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_number, run_attempt: 1, head_sha: 'd'.repeat(40),
+    })),
   };
   let looks = 0;
   const writes = [];
@@ -58,6 +60,10 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
       if (path === '') return send({ default_branch: 'main' });
       if (path === '/pulls/7') return send(github.pr);
       if (path === '/pulls/7/files') return send(github.files.map((f) => ({ sha: github.sha ?? blobHash(github.text), ...f })));
+      if (path === '/commits/main') return send({ sha: github.rules });
+      const text = github.others[path.replace('/contents/', '')];
+      if (text) return send({ content: Buffer.from(text).toString('base64') });
+      if (path.startsWith('/git/trees/')) return send(github.tree ?? { truncated: false, tree: Object.entries(github.others).map(([name, content]) => ({ path: name, type: 'blob', mode: '100644', sha: blobHash(content) })) });
       if (path.startsWith('/contents/')) return github.noText ? res.writeHead(500).end('broken') : send(github.contents ?? { content: Buffer.from(github.text).toString('base64') });
       if (path.startsWith('/compare/')) return send({ merge_base_commit: { sha: 'b'.repeat(40) } });
       if (/^\/commits\/\w+\/status$/.test(path)) return send({ statuses: github.statuses ?? [] });
@@ -266,10 +272,13 @@ const changes = {
   'main moved on': (g) => { g.pr.base.sha = 'd'.repeat(40); },
   'risky file added': (g) => { g.files.push({ filename: 'src/login.ts', status: 'added', patch: '+x', changes: 1 }); },
   'harmless file changed': (g) => { g.files[0].patch = '+y'; },
+  'a review was run again': (g) => { g.reviews[0].run_attempt = 2; },
+  'a third review started': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 3, status: 'in_progress', conclusion: null }); },
+  'the rules changed': (g) => { g.rules = 'e'.repeat(40); },
   'checks started failing': (g) => { g.ci = 'failure'; },
   'owner said revise': (g) => { g.decisions.push(decisionRun()); },
   'owner is deciding': (g) => { g.decisions.push(decisionRun({ status: 'in_progress', conclusion: null })); },
-  'newer review said revise': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 2, conclusion: 'failure' }); },
+  'newer review said revise': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 3, conclusion: 'failure' }); },
 };
 
 // Applies every change at the moment that when(look, path) names, and expects no merge.
@@ -312,4 +321,50 @@ test('a pull request from a fork is neither reviewed automatically nor merged', 
   const { writes, merge } = await runPolicy({ change: (g) => { g.pr.head.repo.full_name = 'x/r'; g.reviews = []; } });
   assert.equal(writes.some((w) => w.call.includes('claude-review')), false);
   assert.equal(merge, undefined);
+});
+
+const startedReviews = (writes) => writes.filter((w) => w.call === 'POST /actions/workflows/claude-review.yml/dispatches').length;
+
+test('one approval starts the second review, and only two approvals merge', async () => {
+  const cases = {
+    'no review yet': [(g) => { g.reviews = []; }, 1, false],
+    'one approval': [(g) => { g.reviews.pop(); }, 1, false],
+    'two approvals': [() => {}, 0, true],
+    'first said revise': [(g) => { g.reviews = [{ ...g.reviews[0], conclusion: 'failure' }]; }, 0, false],
+    'second said revise': [(g) => { g.reviews[1].conclusion = 'failure'; }, 0, false],
+    'second was cancelled': [(g) => { g.reviews[1].conclusion = 'cancelled'; }, 0, false],
+    'second still going': [(g) => { Object.assign(g.reviews[1], { status: 'in_progress', conclusion: null }); }, 0, false],
+    'revise, run again until it approved': [(g) => { g.reviews[1].run_attempt = 2; }, 0, false],
+    'second used older rules': [(g) => { g.reviews[1].head_sha = 'c'.repeat(40); }, 1, false],
+    'second is for another commit': [(g) => { g.reviews[1].display_title = g.reviews[1].display_title.replace(SHA, 'c'.repeat(40)); }, 1, false],
+    'second is for another story text': [(g) => { g.reviews[1].display_title = g.reviews[1].display_title.replace(/story=.*/, `story=${'0'.repeat(64)}`); }, 1, false],
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, [change, started, merged]]) => {
+    const { writes, merge } = await runPolicy({ change: (g, look) => look === 1 && change(g) });
+    assert.equal(startedReviews(writes), started, name);
+    assert.equal(Boolean(merge), merged, name);
+  }));
+});
+
+test('a change qualifies only if every file it uses can be read and is harmless', async () => {
+  const uses = (others, more = () => {}) => (g) => { g.text = "import { Row } from './Row';"; g.others = others; more(g); };
+  const row = { 'web/src/Row.tsx': "export * from './Cell';" };
+  const good = { ...row, 'web/src/Cell.tsx': 'export const Cell = 1;' };
+  const entry = (path, over) => ({ path, type: 'blob', mode: '100644', sha: blobHash(good[path]), ...over });
+  const tree = (over, truncated = false) => (g) => { g.tree = { truncated, tree: [entry('web/src/Row.tsx'), entry('web/src/Cell.tsx', over)] }; };
+  const cases = {
+    'all harmless': [uses(good), true],
+    'same, with a full list of files': [uses(good, tree({})), true],
+    'missing file': [uses(row), false],
+    'risky file behind another one': [uses({ ...row, 'web/src/Cell.tsx': 'localStorage.x' }), false],
+    'text is not the listed file': [uses(good, tree({ sha: 'c'.repeat(40) })), false],
+    'a link in place of a file': [uses(good, tree({ mode: '120000' })), false],
+    'cut-off list of files': [uses(good, tree({}, true)), false],
+    'more files than are read, with a risky one at the end': [(g) => {
+      g.text = Array.from({ length: 49 }, (_, i) => `import './Part${i}';`).join('\n');
+      g.others = Object.fromEntries(Array.from({ length: 121 }, (_, i) => [`web/src/Part${i}.tsx`, i < 48 ? 'x' : i < 120 ? `import './Part${i + 1}';` : 'localStorage.x']));
+    }, false],
+    'broken answer': [uses(good, (g) => { g.tree = {}; }), false],
+  };
+  await Promise.all(Object.entries(cases).map(async ([name, [change, merged]]) => assert.equal(Boolean((await runPolicy({ change })).merge), merged, name)));
 });
