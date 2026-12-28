@@ -524,9 +524,35 @@ test('an answer that is not in the required format is refused and never repaired
     but('CRITERION C2', 'CRITERION C2 met:'), but('CRITERION C2', 'CRITERION C2 partly met: x'), but('CRITERION C2', 'CRITERION C2: met'),
     // A problem in the wrong form must never disappear.
     but('SENSITIVE', 'BLOCKING the order is wrong', NO), but('SENSITIVE', 'BLOCKER App.tsx: x', NO), but('SENSITIVE', 'NOTE a', 'and a second line', NO),
+    // Said twice, or in another order.
+    but('CRITERION C2', 'CRITERION C2 met: x', 'CRITERION C2 met: x'), but('SENSITIVE', 'NOTE a', 'NOTE a', NO), but('SENSITIVE', 'BLOCKING a.tsx: b', 'BLOCKING a.tsx: b', NO),
+    [REVIEW[1], REVIEW[0], ...REVIEW.slice(2)], but('SENSITIVE', NO, 'NOTE late'), but('SENSITIVE', NO, 'BLOCKING App.tsx: late'), but('SENSITIVE', 'NOTE a', 'BLOCKING App.tsx: b', NO), but('COMMIT', 'NOTE early', `COMMIT ${SHA}`),
+    // Nothing is said.
+    but('CRITERION C2', 'CRITERION C2 met: -'), but('CRITERION C2', 'CRITERION C2 met: ...'), but('SENSITIVE', 'NOTE .', NO), but('SENSITIVE', `SENSITIVE no: ${'-'.repeat(30)}`),
+    // Two points in one line.
+    but('SENSITIVE', 'NOTE a BLOCKING App.tsx: wrong order', NO), but('SENSITIVE', `${NO} SENSITIVE yes: x`), but('CRITERION C2', 'CRITERION C2 met: x CRITERION C2 not met: y'), but('CRITERION C2', 'CRITERION C2 met: x VERDICT revise'),
+    // Line breaks and invisible characters that a person would not see.
+    ...['\r', '\u2028', '\u2029', '\u0085', '\v', '\f', '\0', '\u200b', '\u202e'].map((sign) => but('SENSITIVE', `NOTE a${sign}BLOCKED App.tsx: x`, NO)),
     ['Looks good.', ...REVIEW], ['```', ...REVIEW, '```'], [JSON.stringify({ commit: SHA, verdict: 'approve' })],
   ];
   for (const lines of unreadable) assert.deepEqual(check(lines), ['The review is not in the required format.'], lines.join(' | '));
+});
+
+test('any line that is left out, said twice or moved never leaves a changed answer valid', () => {
+  const full = but('SENSITIVE', 'NOTE a', NO);
+  full.forEach((line, i) => {
+    const rest = full.filter((_, k) => k !== i);
+    if (line !== 'NOTE a') assert.notDeepEqual(check(rest), [], `without: ${line}`);
+    assert.notDeepEqual(check([...full.slice(0, i), line, ...full.slice(i)]), [], `twice: ${line}`);
+    for (let to = 0; to <= rest.length; to += 1) {
+      const moved = [...rest.slice(0, to), line, ...rest.slice(to)];
+      const criteriaOnly = moved.filter((l) => !l.startsWith('CRITERION')).join() === full.filter((l) => !l.startsWith('CRITERION')).join() && moved.slice(2, 4).every((l) => l.startsWith('CRITERION'));
+      assert.equal(check(moved).length === 0, criteriaOnly, moved.join(' | '));
+    }
+  });
+  // Cut off anywhere before the last word.
+  const text = full.join('\n');
+  for (let end = 0; end < text.length; end += 1) assert.notDeepEqual(checkReview(text.slice(0, end), SHA, IDS), [], `cut at ${end}`);
 });
 
 test('the example in the prompt has the form that the program reads', () => {

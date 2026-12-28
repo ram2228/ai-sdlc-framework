@@ -364,23 +364,38 @@ function clearlyNotSensitive(sensitive) {
   return sensitive.answer === 'no' && sensitive.reason.length >= 20;
 }
 
-// Reads the answer line by line: one point, one line, and END as the last one. There are no brackets or quotes that could go wrong.
-// A line that is not known, a second verdict or a missing END gives null. Nothing is repaired or guessed.
+// Reads the answer line by line: one point, one line, in a fixed order, and END as the last one. There are no brackets or quotes that could go wrong.
+// Everything that could be read in two ways gives null. Nothing is repaired or guessed.
+const REVIEW_LINES = [
+  /^COMMIT (?<commit>\S+)$/,
+  /^VERDICT (?<verdict>approve|revise)$/,
+  /^CRITERION (?<id>C\d+) (?<met>met|not met): (?<text>.+)$/,
+  /^BLOCKING (?<file>\S+): (?<text>.+)$/,
+  /^NOTE (?<text>.+)$/,
+  /^SENSITIVE (?<answer>yes|no|uncertain): (?<text>.+)$/,
+  /^END$/,
+];
+// Invisible characters, or one of the words above inside a point: two points may have run together, so a problem could hide in a note.
+const UNCLEAR = /[^\P{C}\t]|[\u2028\u2029]|\b(COMMIT|VERDICT|CRITERION|BLOCKING|SENSITIVE)\b/u;
+
 export function parseReview(text) {
-  const lines = text.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (lines.pop() !== 'END') return null;
-  const review = { criteria: [], blocking: [], notes: [] };
-  const once = (key, value) => !(key in review) && Boolean((review[key] = value));
-  const read = [
-    [/^COMMIT (\S+)$/, ([, commit]) => once('commit', commit)],
-    [/^VERDICT (approve|revise)$/, ([, verdict]) => once('verdict', verdict)],
-    [/^CRITERION (C\d+) (met|not met): (.+)$/, ([, id, met, evidence]) => review.criteria.push({ id, met: met === 'met', evidence })],
-    [/^BLOCKING (\S+): (.+)$/, ([, file, problem]) => review.blocking.push({ file, problem })],
-    [/^NOTE (.+)$/, ([, note]) => review.notes.push(note)],
-    [/^SENSITIVE (yes|no|uncertain): (.+)$/, ([, answer, reason]) => once('sensitive', { answer, reason })],
-  ];
-  const known = lines.every((line) => read.some(([form, take]) => { const found = form.exec(line); return found && take(found); }));
-  return known && review.commit && review.verdict && review.sensitive ? review : null;
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const kinds = lines.map((line) => REVIEW_LINES.findIndex((form) => form.test(line)));
+  const inOrder = kinds.every((kind, i) => kind >= 0 && (i === 0 || kind >= kinds[i - 1]));
+  const once = [0, 1, 5, 6].every((kind) => kinds.filter((k) => k === kind).length === 1);
+  if (!inOrder || !once || new Set(lines).size !== lines.length) return null;
+  const found = lines.map((line, i) => REVIEW_LINES[kinds[i]].exec(line).groups ?? {});
+  const texts = found.flatMap((point) => [point.text, point.file].filter((value) => value !== undefined));
+  if (texts.some((value) => UNCLEAR.test(value) || !/[\p{L}\p{N}]/u.test(value))) return null;
+  const all = (kind) => found.filter((_, i) => kinds[i] === kind);
+  return {
+    commit: all(0)[0].commit,
+    verdict: all(1)[0].verdict,
+    criteria: all(2).map((c) => ({ id: c.id, met: c.met === 'met', evidence: c.text })),
+    blocking: all(3).map((b) => ({ file: b.file, problem: b.text })),
+    notes: all(4).map((n) => n.text),
+    sensitive: { answer: all(5)[0].answer, reason: all(5)[0].text },
+  };
 }
 
 // Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.

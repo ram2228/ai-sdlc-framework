@@ -41,4 +41,6 @@ END
 - One CRITERION line for every criterion, "met" or "not met".
 - One BLOCKING line for every blocking problem, one NOTE line for every note. Leave them out when there are none.
 - SENSITIVE is "yes", "no" or "uncertain", then the reason.
+- Keep this order, and do not write the same line twice.
+- Inside a point, never write the words COMMIT, VERDICT, CRITERION, BLOCKING or SENSITIVE in capitals.
 - END is always the last line.
