@@ -17,6 +17,7 @@ import {
   nextFixStep,
   parseAutomaticReview,
   parseDecisions,
+  parseReview,
   pickNextStory,
   NEEDS_INDEPENDENT,
   protectedPaths,
@@ -483,52 +484,76 @@ test('binary, renamed-only, empty and test-removing changes are excluded', () =>
   assert.equal(canReviewAutomatically([changed('src/App.test.tsx', { status: 'removed' })]), false);
 });
 
-const REVIEW = { commit: SHA, verdict: 'approve', criteria: ['C1', 'C2'].map((id) => ({ id, met: true, evidence: 'App.tsx' })), blocking: [], notes: [], sensitive: { answer: 'no', reason: 'It only changes the order of a public list.' } };
 const IDS = ['C1', 'C2'];
-const answer = (id, over = {}) => ({ id, met: true, evidence: 'x', ...over });
-const check = (over = {}, ids = IDS) => checkReview(JSON.stringify({ ...REVIEW, ...over }), SHA, ids);
+const NO = 'SENSITIVE no: It only changes the order of a public list.';
+const REVIEW = [`COMMIT ${SHA}`, 'VERDICT approve', 'CRITERION C1 met: App.tsx', 'CRITERION C2 met: App.tsx: a test', NO, 'END'];
+const check = (lines, ids = IDS) => checkReview(lines.join('\n'), SHA, ids);
+// The good review with one line replaced, left out (null) or followed by others.
+const but = (start, ...lines) => REVIEW.flatMap((line) => (line.startsWith(start) ? lines : line));
 
 test('a complete approval for this commit is valid', () => {
-  assert.deepEqual(check(), []);
-  assert.deepEqual(checkReview(`\`\`\`json\n${JSON.stringify(REVIEW)}\n\`\`\``, SHA, IDS), []);
+  assert.deepEqual(check(REVIEW), []);
+  assert.deepEqual(checkReview(`\n${REVIEW.join('\r\n\r\n')}\r\n`, SHA, IDS), []);
+  assert.deepEqual(check(but('SENSITIVE', 'NOTE No test has "]" or {"a": 1}.', 'NOTE Another one', NO)), []);
+});
+
+test('the answer is read into its parts', () => {
+  const text = [`COMMIT ${SHA}`, 'VERDICT revise', 'CRITERION C1 not met: no: list', 'BLOCKING web/App.tsx:12: Click "Next": 3 of 2', 'NOTE a', 'SENSITIVE uncertain: b', 'END'];
+  assert.deepEqual(parseReview(text.join('\n')), {
+    commit: SHA, verdict: 'revise', criteria: [{ id: 'C1', met: false, evidence: 'no: list' }],
+    blocking: [{ file: 'web/App.tsx:12', problem: 'Click "Next": 3 of 2' }], notes: ['a'], sensitive: { answer: 'uncertain', reason: 'b' },
+  });
 });
 
 test('anything else in a review counts as revise', () => {
   const bad = [
-    { verdict: 'revise' }, { verdict: 'APPROVE' }, { commit: SHA.slice(0, 7) }, { commit: 'f'.repeat(40) }, { criteria: [] },
-    { criteria: [answer('C1'), answer('C2', { met: false })] }, { criteria: [answer('C1'), answer('C2', { met: 'true' })] },
-    { criteria: [answer('C1'), answer('C2', { evidence: ' ' })] }, { criteria: [answer('C1'), null] }, { blocking: [{ file: 'a', problem: 'b' }] },
-    { blocking: null }, { notes: undefined }, { extra: 1 },
+    but('VERDICT', 'VERDICT revise'), but('COMMIT', `COMMIT ${SHA.slice(0, 7)}`), but('COMMIT', `COMMIT ${'f'.repeat(40)}`),
+    but('CRITERION C2', 'CRITERION C2 not met: App.tsx'), but('CRITERION'), but('CRITERION C2'), but('CRITERION C2', 'CRITERION C1 met: x'),
+    but('CRITERION C2', 'CRITERION C2 met: x', 'CRITERION C2 not met: x'), but('CRITERION C2', 'CRITERION C2 met: x', 'CRITERION C3 met: x'),
+    but('SENSITIVE', 'BLOCKING App.tsx: wrong order', NO),
   ];
-  for (const over of bad) assert.notDeepEqual(check(over), [], JSON.stringify(over));
-  for (const text of ['', 'approve', '{}', 'null', `Looks good.\n${JSON.stringify(REVIEW)}`, JSON.stringify(REVIEW).slice(0, -5)]) {
-    assert.notDeepEqual(checkReview(text, SHA, IDS), [], text);
-  }
+  for (const lines of bad) assert.notDeepEqual(check(lines), [], lines.join(' | '));
+});
+
+test('an answer that is not in the required format is refused and never repaired', () => {
+  const unreadable = [
+    [], ['approve'], ['END'], but('END'), but('END', 'END', 'NOTE more'), but('END', 'END', 'END'), but('END', 'END.'), but('COMMIT'), but('VERDICT'), but('SENSITIVE'),
+    but('COMMIT', `COMMIT ${SHA}`, `COMMIT ${SHA}`), but('VERDICT', 'VERDICT approve', 'VERDICT revise'), but('VERDICT', 'VERDICT revise', 'VERDICT approve'),
+    but('SENSITIVE', 'SENSITIVE yes: x', NO), but('SENSITIVE', NO, 'SENSITIVE yes: x'),
+    but('VERDICT', 'VERDICT APPROVE'), but('VERDICT', 'VERDICT approve, mostly'), but('VERDICT', '**VERDICT approve**'), but('VERDICT', 'Verdict approve'), but('VERDICT', '- VERDICT approve'),
+    but('CRITERION C2', 'CRITERION C2 met:'), but('CRITERION C2', 'CRITERION C2 partly met: x'), but('CRITERION C2', 'CRITERION C2: met'),
+    // A problem in the wrong form must never disappear.
+    but('SENSITIVE', 'BLOCKING the order is wrong', NO), but('SENSITIVE', 'BLOCKER App.tsx: x', NO), but('SENSITIVE', 'NOTE a', 'and a second line', NO),
+    ['Looks good.', ...REVIEW], ['```', ...REVIEW, '```'], [JSON.stringify({ commit: SHA, verdict: 'approve' })],
+  ];
+  for (const lines of unreadable) assert.deepEqual(check(lines), ['The review is not in the required format.'], lines.join(' | '));
+});
+
+test('the example in the prompt has the form that the program reads', () => {
+  const prompt = readFileSync(new URL('./review-prompt.md', import.meta.url), 'utf8').replace(/\r/g, '');
+  const example = /^COMMIT [\s\S]*?^END$/m.exec(prompt)[0].replace('the full commit given below', SHA);
+  const review = parseReview(example);
+  assert.deepEqual([review.commit, review.criteria.length, review.blocking.length, review.notes.length, review.sensitive.answer], [SHA, 2, 1, 1, 'no']);
 });
 
 test('only a clear "no" with a reason lets a review count without an independent one', () => {
   const reason = 'The new check decides which company can open a report.';
-  const never = [
-    { answer: 'yes', reason }, { answer: 'uncertain', reason }, { answer: 'NO', reason }, { answer: 'no ', reason }, { answer: false, reason }, { answer: '', reason },
-    { answer: ['no'], reason }, { reason }, { answer: 'no' }, { answer: 'no', reason: '' }, { answer: 'no', reason: '   ' }, { answer: 'no', reason: 'n/a' }, { answer: 'no', reason: ['x'.repeat(30)] },
-    { answer: 'no', reason, extra: 1 }, 'no', ['no', reason], null, true, {},
-  ];
-  for (const sensitive of never) assert.deepEqual(check({ sensitive }), [NEEDS_INDEPENDENT], JSON.stringify(sensitive));
-  const { sensitive: _, ...without } = REVIEW;
-  assert.notDeepEqual(checkReview(JSON.stringify(without), SHA, IDS), []);
-  assert.deepEqual(check({ sensitive: { answer: 'no', reason } }), []);
-  assert.equal(check({ sensitive: { answer: 'no', reason }, verdict: 'revise' }).length, 1, 'a "no" does not hide another problem');
+  for (const line of [`SENSITIVE yes: ${reason}`, `SENSITIVE uncertain: ${reason}`, 'SENSITIVE no: n/a']) assert.deepEqual(check(but('SENSITIVE', line)), [NEEDS_INDEPENDENT], line);
+  for (const line of [`SENSITIVE NO: ${reason}`, `SENSITIVE no ${reason}`, 'SENSITIVE no', 'SENSITIVE no:', `SENSITIVE: ${reason}`, `SENSITIVE maybe: ${reason}`]) assert.notDeepEqual(check(but('SENSITIVE', line)), [], line);
+  assert.deepEqual(check(but('SENSITIVE', `SENSITIVE no: ${reason}`)), []);
+  assert.equal(check(but('VERDICT', 'VERDICT revise')).length, 1, 'a "no" does not hide another problem');
 });
 
 test('an approval must answer every criterion once, and no others', () => {
-  assert.deepEqual(check({ criteria: [answer('C2'), answer('C1')] }), []);
-  assert.deepEqual(check({ criteria: [answer('C1')] }), ['Not checked: C2.']);
-  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C2')] }), []);
-  assert.notDeepEqual(check({ criteria: [answer('C1'), answer('C2'), answer('C3')] }), []);
-  assert.notDeepEqual(check({ criteria: [answer('C1'), { met: true, evidence: 'x' }] }), []);
-  assert.notDeepEqual(check({ criteria: [] }, []), [], 'a story without criteria');
+  const answers = (...ids) => but('CRITERION C1', ...ids.map((id) => `CRITERION ${id} met: x`)).filter((line) => line !== 'CRITERION C2 met: App.tsx: a test');
+  assert.deepEqual(check(answers('C2', 'C1')), []);
+  assert.deepEqual(check(answers('C1')), ['Not checked: C2.']);
+  assert.notDeepEqual(check(answers('C1', 'C2', 'C2')), []);
+  assert.notDeepEqual(check(answers('C1', 'C2', 'C3')), []);
+  assert.notDeepEqual(check(answers('C1', '')), []);
+  assert.notDeepEqual(check(answers(), []), [], 'a story without criteria');
   const ten = Array.from({ length: 10 }, (_, i) => `C${i + 1}`);
-  for (const left of ten) assert.deepEqual(check({ criteria: ten.filter((id) => id !== left).map((id) => answer(id)) }, ten), [`Not checked: ${left}.`]);
+  for (const left of ten) assert.deepEqual(check(answers(...ten.filter((id) => id !== left)), ten), [`Not checked: ${left}.`]);
 });
 
 test('finds every criterion in a story', () => {
@@ -671,7 +696,7 @@ test('the reviewer gets exactly these texts and nothing else', () => {
   // The AI starts in an empty folder and reads only that one text.
   assert.ok(job.includes('mkdir "$RUNNER_TEMP/out" "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"'));
   assert.deepEqual(touching('claude --print'), [
-    'claude --print --restricted --tools "" --strict-mcp-config < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/out/review.json"',
+    'claude --print --model claude-opus-5-6 --restricted --tools "" --strict-mcp-config < "$RUNNER_TEMP/prompt.md" > "$RUNNER_TEMP/out/review.json"',
   ]);
   // The story text comes from the issue on GitHub, not from a file in the repository.
   assert.doesNotMatch(read('policy/run.mjs'), /docs\/|HISTORY/);

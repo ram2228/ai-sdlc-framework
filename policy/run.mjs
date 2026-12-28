@@ -343,7 +343,7 @@ async function checkAutomaticReview() {
   const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
   await comment(
     NUMBER,
-    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${result} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`json\n${quoted}\n\`\`\`\n</details>`,
+    `**Automatic Claude review${shadow ? ' (trial: does not count towards merging)' : ''}:** ${result} for commit ${sha}, story #${story.number} (text ${story.fingerprint.slice(0, 12)})\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nThis is a first check by the same AI family that writes the code. It is not an independent review.\n\n<details><summary>Full review</summary>\n\n\`\`\`text\n${quoted}\n\`\`\`\n</details>`,
   );
   if (problems.length) throw new Error(problems.join(' '));
 }

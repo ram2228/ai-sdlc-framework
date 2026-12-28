@@ -361,31 +361,42 @@ export function acceptanceCriteria(body) {
 export const NEEDS_INDEPENDENT = 'The change may affect access, the separation of companies or people, or private data. It needs an independent review.';
 
 function clearlyNotSensitive(sensitive) {
-  if (!sensitive || typeof sensitive !== 'object' || Object.keys(sensitive).sort().join() !== 'answer,reason') return false;
-  return sensitive.answer === 'no' && typeof sensitive.reason === 'string' && sensitive.reason.trim().length >= 20;
+  return sensitive.answer === 'no' && sensitive.reason.length >= 20;
+}
+
+// Reads the answer line by line: one point, one line, and END as the last one. There are no brackets or quotes that could go wrong.
+// A line that is not known, a second verdict or a missing END gives null. Nothing is repaired or guessed.
+export function parseReview(text) {
+  const lines = text.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.pop() !== 'END') return null;
+  const review = { criteria: [], blocking: [], notes: [] };
+  const once = (key, value) => !(key in review) && Boolean((review[key] = value));
+  const read = [
+    [/^COMMIT (\S+)$/, ([, commit]) => once('commit', commit)],
+    [/^VERDICT (approve|revise)$/, ([, verdict]) => once('verdict', verdict)],
+    [/^CRITERION (C\d+) (met|not met): (.+)$/, ([, id, met, evidence]) => review.criteria.push({ id, met: met === 'met', evidence })],
+    [/^BLOCKING (\S+): (.+)$/, ([, file, problem]) => review.blocking.push({ file, problem })],
+    [/^NOTE (.+)$/, ([, note]) => review.notes.push(note)],
+    [/^SENSITIVE (yes|no|uncertain): (.+)$/, ([, answer, reason]) => once('sensitive', { answer, reason })],
+  ];
+  const known = lines.every((line) => read.some(([form, take]) => { const found = form.exec(line); return found && take(found); }));
+  return known && review.commit && review.verdict && review.sensitive ? review : null;
 }
 
 // Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.
 export function checkReview(text, sha, expected) {
-  let review;
-  try {
-    review = JSON.parse(text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, '$1'));
-  } catch {
-    return ['The review is not valid JSON.'];
-  }
-  const keys = ['blocking', 'commit', 'criteria', 'notes', 'sensitive', 'verdict'];
-  if (!review || typeof review !== 'object' || Object.keys(review).sort().join() !== keys.join()) return ['The review has missing or extra fields.'];
-  const { blocking, commit, criteria, notes, sensitive, verdict } = review;
-  if (![blocking, criteria, notes].every(Array.isArray)) return ['The review has a field of the wrong type.'];
+  const review = parseReview(text);
+  if (!review) return ['The review is not in the required format.'];
+  const { blocking, commit, criteria, sensitive, verdict } = review;
   const problems = [];
   if (commit !== sha) problems.push('The review is for another commit.');
   if (expected.length === 0) problems.push('The story has no acceptance criteria.');
-  const ids = criteria.map((c) => c?.id);
+  const ids = criteria.map((c) => c.id);
   const skipped = expected.filter((id) => !ids.includes(id));
   if (skipped.length) problems.push(`Not checked: ${skipped.join(', ')}.`);
   if (new Set(ids).size !== ids.length) problems.push('A criterion is answered twice.');
   if (ids.some((id) => !expected.includes(id))) problems.push('The review answers a criterion that is not in the story.');
-  if (!criteria.every((c) => c?.met === true && typeof c.evidence === 'string' && c.evidence.trim())) problems.push('An acceptance criterion is not met, or has no evidence.');
+  if (!criteria.every((c) => c.met)) problems.push('An acceptance criterion is not met.');
   if (blocking.length) problems.push('The review lists blocking problems.');
   if (verdict !== 'approve') problems.push('The verdict is not "approve".');
   if (!clearlyNotSensitive(sensitive)) problems.push(NEEDS_INDEPENDENT);
