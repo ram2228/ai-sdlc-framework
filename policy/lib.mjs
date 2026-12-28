@@ -169,6 +169,9 @@ const NOT_AUTOMATIC = [
   /\.(min\.\w+|lock|lockfile|map|snap|tf|tfvars|sh|bash|ps1|bat|cmd|ya?ml|toml|ini|cfg|conf|properties|gradle|kts)$/i,
   /(^|\/)(composer\.json|go\.(mod|sum)|Gemfile|Makefile|Procfile|tsconfig[^/]*\.json|[^/]*\.config\.\w+|\.[^/]+)$/i,
   /(crypt|cipher|hash|seed|schema)/i,
+  // Shared code: a small change here can reach many places.
+  /(^|\/)(shared|common|core|libs?|utils?|helpers?|hooks|services?)\/|(utils?|helpers?|shared|common)\.\w+$/i,
+  /(^|\/)use[A-Z]\w*\.tsx?$/,
 ];
 // The reviewer has only been tried on these kinds of files. Another language needs its own trial first.
 const TRIED = /\.(java|tsx?)$/;
@@ -180,14 +183,72 @@ const isTest = (path) => /(^|\/)(tests?|e2e|__tests__)\/|[._-](test|spec)\.\w+$|
 const READS_DATA =
   /\w*(Repository|Repositories|Dao|DAO)\b|\brepositor(y|ies)\b|\.(findAll\w*|findBy\w+|findOne\w*|findMany|findFirst\w+|findUnique\w*|getReferenceById|existsBy\w+|countBy\w+|save|saveAll|deleteBy\w+|deleteAll\w*)\s*\(|\.findFirst\s*\(\s*[^\s)]/;
 
-export function canReviewAutomatically(files) {
-  if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files)) return false;
+// Larger changes hide more. The limit covers the whole pull request, tests included.
+export const MAX_AUTOMATIC_LINES = 100;
+export const isSmall = (files) =>
+  files.every((f) => Number.isInteger(f.changes) && f.changes >= 0) && files.reduce((sum, f) => sum + f.changes, 0) <= MAX_AUTOMATIC_LINES;
+
+// The whole file is needed, because one changed line in a date calculation may not show what the code is about.
+export const needsText = (file) => TRIED.test(file.filename) && file.status !== 'removed';
+
+const wordSet = (text) => new Set(text.trim().split(/\s+/));
+// A second net, for risky subjects inside a listed folder. Words can be missed, so the folder list is the main limit.
+// Subjects where a small mistake is easy to miss. In the trials, both reviews missed a real one in a date calculation.
+const RISKY_WORDS = wordSet(`
+  time times timer timeout timezone date dates datetime day days week weeks weekday month months year years hour hours minute minutes millis
+  interval intervals delay delays debounce throttle poll polling idle animation performance intl
+  today tomorrow yesterday calendar clock instant duration zone zoned chrono cron schedule scheduled scheduler scheduling reminder reminders due birth birthday deadline expiry expires expired
+  money price prices pricing amount amounts currency currencies tax taxes vat invoice invoices pay payment payments paid payroll salary salaries wage wages
+  fee fees discount discounts refund refunds balance balances cost costs bill billing charge charges credit credits debit loan interest decimal cents subtotal ledger budget
+  thread threads runnable callable executor executors synchronized volatile atomic concurrent concurrency lock locks locked unlock mutex semaphore latch parallel completable
+  auth authenticate authenticated authentication authorize authorized authorization permission permissions roles login session password token secret credential credentials cookie
+  member members principal tenant tenants company companies user users customer customers employee employees account accounts email phone privacy personal
+  storage dangerously inner outer eval location navigator beacon clipboard xml analytics tracking
+`);
+// Every page that loads data has these words somewhere, so only the changed lines and the lines around them count.
+const WAITING_WORDS = wordSet('async await promise fetch axios abort effect worker subscribe observable websocket query mutation suspense transition deferred microtask');
+
+// "setDueDate" and "DUE_DATE" both hold the word "date". "update" does not.
+const words = (text) =>
+  text.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/([A-Z])([A-Z][a-z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/);
+const mentions = (text, list) => words(text).some((word) => list.has(word));
+// Screen code gets its power from a few places. Closing those is safer than naming every browser function.
+const BEYOND_THE_SCREEN = [
+  /\b(window|document|globalThis|self|process)\b/,
+  // Objects that can run code, send data or keep it: WebSocket, Function, Worker and all others not named here.
+  /\bnew\s+(?!(Error|Map|Set|Array)\b)/,
+  /\bFunction\s*\(|\bconstructor\b|\beval\b|\bimport\s*\(|\brequire\s*\(/,
+  // Raw HTML, links and other places where text can become code or an address.
+  /\w+HTML|\b(srcDoc|srcdoc|href|src|action|formAction)\b\s*[=:]|\b(setAttribute|createContextualFragment)\b/,
+  /\b(postMessage|open|send|sendBeacon)\s*\(/,
+  // Only React and files in the same folder or below. Anything else may bring any of the above.
+  /\b(from|import)\s*['"](?!(react|\.\/(?!.*\.\.)[^'"]*)['"])/,
+];
+const isScreen = (path) => /\.tsx?$/.test(path);
+
+// What page tests normally use, and what would match by accident.
+const TEST_TOOLS =
+  /\b(from|import)\s*['"](vitest|@testing-library\/(react|user-event|jest-dom(\/vitest)?))['"]|\buserEvent\b|toHaveBeenCalledTimes|\bnew (Response|Promise)\b|\bdocument\.(activeElement|body)\b(?!\s*[?!]?\s*[.[=])/g;
+
+// Only folders the owner has listed as low risk. Without a list, nothing qualifies.
+const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/$/.test(folder) && path.startsWith(folder)) && !path.includes('..');
+
+export function canReviewAutomatically(files, folders) {
+  if (!['routine', 'normal'].includes(classify(files)) || changesArchitecture(files) || !isSmall(files)) return false;
   return files.every((file) => {
     const paths = [file.filename, file.previous_filename].filter(Boolean);
+    // What a removed file did elsewhere cannot be seen in the change.
+    if (file.status === 'removed') return false;
     // No patch text means the file is binary, too large, or only renamed.
     if (!file.patch || paths.some((p) => !TRIED.test(p) || NOT_AUTOMATIC.some((rule) => rule.test(p)))) return false;
-    if (!isTest(file.filename) && READS_DATA.test(file.patch)) return false;
-    return !(file.status === 'removed' && isTest(file.filename));
+    if (paths.some((p) => !inFolder(p, folders) || mentions(p, RISKY_WORDS))) return false;
+    if (needsText(file) && !file.text) return false;
+    const test = isTest(file.filename);
+    const text = `${file.patch}\n${file.text ?? ''}`;
+    const code = test ? text.replace(TEST_TOOLS, '') : text;
+    if (mentions(code, RISKY_WORDS) || (isScreen(file.filename) && BEYOND_THE_SCREEN.some((rule) => rule.test(code)))) return false;
+    // Page tests wait for the page and use names such as "findByText", so these two are only for the code itself.
+    return test || !(READS_DATA.test(code) || mentions(file.patch, WAITING_WORDS));
   });
 }
 
@@ -256,13 +317,13 @@ export function checkReview(text, sha, expected) {
   return problems;
 }
 
-// automatic = { mode, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
+// automatic = { mode, folders, reviews, story }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
 export function evaluate({ number, sha, files, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
     PR_KINDS.map((kind) => [kind, latestVerdict(decisions, { kind, number, sha })?.verdict ?? null]),
   );
-  const eligible = canReviewAutomatically(files);
+  const eligible = canReviewAutomatically(files, automatic.folders);
   const automaticVerdict =
     automatic.reviews.filter((r) => r.number === number && r.sha === sha && r.story === automatic.story).sort((a, b) => b.runNumber - a.runNumber)[0]?.verdict ?? null;
   // The owner's recorded result always comes first. The automatic one only fills a gap.

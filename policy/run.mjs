@@ -1,4 +1,5 @@
 // Talks to GitHub. It always runs from the default branch, never from a pull request's own code.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   acceptanceCriteria,
@@ -8,6 +9,8 @@ import {
   isConfirmed,
   isManifest,
   isReviewLink,
+  isSmall,
+  needsText,
   nextFixStep,
   parseAutomaticReview,
   parseDecisions,
@@ -61,7 +64,7 @@ async function loadAutomatic(branch, pr) {
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
   // Without a trusted story there is nothing to review against.
   const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
-  return { mode: config.automaticReview, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
+  return { mode: config.automaticReview, folders: config.automaticFolders, story, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function latestCi(sha) {
@@ -127,11 +130,27 @@ async function readFile(path, ref) {
   return Buffer.from((await gh('GET', url)).content, 'base64').toString('utf8');
 }
 
+// The text of a changed code file, only if it is exactly the file in the pull request. GitHub names every file by a
+// hash of its content, so a cut-off, wrongly encoded or newer file does not match. Without the text there is no automatic review.
+async function readExact(file, ref) {
+  try {
+    const { content } = await gh('GET', `/contents/${file.filename.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`);
+    const bytes = Buffer.from(content, 'base64');
+    const hash = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    return hash === file.sha ? bytes.toString('utf8') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Adds the full text of dependency manifests, before and after, so new libraries can be found.
-async function withManifests(files, pr) {
+// Small changes also get the full text of their code files, to see what the code is about.
+async function withText(files, pr) {
+  const small = isSmall(files);
   const { merge_base_commit: base } = await gh('GET', `/compare/${pr.base.sha}...${pr.head.sha}`);
   return Promise.all(
     files.map(async (file) => {
+      if (small && needsText(file)) return { ...file, text: await readExact(file, pr.head.sha) };
       if (!isManifest(file.filename) || file.status === 'removed') return file.status === 'removed' ? { ...file, before: '', after: '' } : file;
       const before = file.status === 'modified' ? await readFile(file.filename, base.sha) : '';
       return { ...file, before, after: await readFile(file.filename, pr.head.sha) };
@@ -158,7 +177,7 @@ async function assess(number, branch) {
   if (pr.state !== 'open' || pr.base.ref !== branch) return null;
   const sha = pr.head.sha;
   const [files, decisions, checks, automatic] = await Promise.all([
-    list(`/pulls/${number}/files`).then((f) => withManifests(f, pr)),
+    list(`/pulls/${number}/files`).then((f) => withText(f, pr)),
     loadDecisions(branch),
     latestCi(sha),
     loadAutomatic(branch, pr),
@@ -283,12 +302,12 @@ async function checkAutomaticReview() {
     // An absent review is handled below as invalid.
   }
   const pr = await gh('GET', `/pulls/${NUMBER}`);
-  const files = await withManifests(await list(`/pulls/${NUMBER}/files`), pr);
+  const files = await withText(await list(`/pulls/${NUMBER}/files`), pr);
   const story = await loadStory(pr);
   const problems = checkReview(text, sha, story.criteria.map((c) => c.id));
   if (story.fingerprint !== process.env.STORY) problems.push('The story has changed since this review was started.');
   if (pr.head.sha !== sha) problems.push('The pull request has a newer commit.');
-  if (!canReviewAutomatically(files)) problems.push('This change is not allowed to use automatic review.');
+  if (!canReviewAutomatically(files, config.automaticFolders)) problems.push('This change is not allowed to use automatic review.');
   const result = !problems.length ? 'approve' : problems.every((p) => p === NEEDS_INDEPENDENT) ? 'no blocking problem found, but an independent review is needed,' : 'revise';
   const shadow = config.automaticReview !== 'active';
   const quoted = text.slice(0, 20000).replace(/`/g, "'") || '(no review)';
