@@ -30,11 +30,13 @@ The answer is **approve** or **revise**, for one exact commit.
 
 - **A mistake in the code:** an input or action that the story allows gives a result that breaks a criterion. It does not matter how rare that case is, or whether a test notices it. Whoever reports it names the input or action, what happens, and what the story asks for.
 - **Something unsafe:** for example data shown to the wrong person, or outside input used without a check.
+- **A change that breaks the agreed architecture or cannot be undone.**
 - **Something extra** in the code that the story did not ask for and that a user would notice.
 - **One of three facts about the tests:**
   1. A criterion has no test at all that checks its result.
   2. A value that the page gives has only one value in all the tests together, so a fixed value could go unnoticed. This means texts, numbers, yes/no values and lists, not functions. Two lists are different as soon as their content is different. If the story itself fixes the value, one is enough.
   3. An existing test or check was removed or made weaker, and the story did not ask for that.
+- **In high and critical changes, also a missing test** for a rule about access, data, approval or outside input. The notes below do not apply to such a test.
 
 **These are notes and do not block:**
 
