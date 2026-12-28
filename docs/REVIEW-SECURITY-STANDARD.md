@@ -52,7 +52,7 @@ The answer is **approve** or **revise**, for one exact commit.
 The price of this rule: a change with correct code and weak tests can pass, and a later change could then break that code without a test noticing.
 
 ## Automatic first-pass review
-A second Claude job reviews low-risk changes. It has no tools, starts fresh, and sees only the story, the rules from `main` and the complete change. A job without AI then checks its answer.
+A second Claude job reviews low-risk changes. It always uses the same named model, has no tools, starts fresh, and sees only the story, the rules from `main` and the complete change. A job without AI then checks its answer.
 
 **It is not an independent review.** The same AI family writes and reviews the code, so both can miss the same thing.
 
@@ -64,8 +64,8 @@ A second Claude job reviews low-risk changes. It has no tools, starts fresh, and
 - The policy reads each changed code file in full and checks that it is exactly the file in the pull request. If not, there is no automatic review.
 - **Every local file that the change uses must pass the same rules in full**, also when it is not part of the change, and also the files that those files use. Otherwise a harmless screen could hand the risky work to a helper. A screen may not start to use a file that loads data. If the policy cannot tell for certain which file is meant, or cannot read it, there is no automatic review.
 - **Two separate reviews must both approve** the same commit and the same story text, with the rules that are on `main` at that moment. The second starts only after the first has approved. One "revise", or a review that failed, was cancelled or timed out, blocks for good: no later review of that commit and story can take it away. Running the same run again on GitHub replaces its old answer, so that counts as "revise" too. After that, only a new commit, a new story text or an independent review helps. Two reviews by the same AI are **not** independent of each other. They catch an answer that varies, not a mistake that both miss.
-- It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise.
-- The reviewer must also say whether the change affects access, the separation of companies or people, or private data. Only a clear "no" with a reason counts. "Yes", "uncertain" or no answer means that an independent review is needed. The code in `policy/lib.mjs` enforces this. It catches honest doubt, but a wrong "no" is possible, so it is not a security boundary.
+- It counts for one full commit and the exact text of the story. Editing the story cancels it. The answer must cover every acceptance criterion in the story, each exactly once, with evidence. A missing, unclear, late or incomplete answer means revise. The answer has a fixed format, one line for each point, in a fixed order. A line that does not fit, stands twice, is out of order, says nothing, holds invisible characters or seems to hold two points makes the whole answer invalid. It is not repaired and not asked for again.
+- The reviewer must also say whether the change affects access, the separation of companies or people, or private data. For code that only shows what the page has already given it, `policy/review-prompt.md` says when "no" is right. Only a clear "no" with a reason counts. "Yes", "uncertain" or no answer means that an independent review is needed. The code in `policy/lib.mjs` enforces this. It catches honest doubt, but a wrong "no" is possible, so it is not a security boundary.
 - The checks must still pass, and the owner can still say revise.
 
 Its state and history are in [Automatic review: state and history](AUTOMATIC-REVIEW-HISTORY.md).

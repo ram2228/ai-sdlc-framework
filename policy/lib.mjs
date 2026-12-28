@@ -361,31 +361,57 @@ export function acceptanceCriteria(body) {
 export const NEEDS_INDEPENDENT = 'The change may affect access, the separation of companies or people, or private data. It needs an independent review.';
 
 function clearlyNotSensitive(sensitive) {
-  if (!sensitive || typeof sensitive !== 'object' || Object.keys(sensitive).sort().join() !== 'answer,reason') return false;
-  return sensitive.answer === 'no' && typeof sensitive.reason === 'string' && sensitive.reason.trim().length >= 20;
+  return sensitive.answer === 'no' && sensitive.reason.length >= 20;
+}
+
+// Reads the answer line by line: one point, one line, in a fixed order, and END as the last one. There are no brackets or quotes that could go wrong.
+// Everything that could be read in two ways gives null. Nothing is repaired or guessed.
+const REVIEW_LINES = [
+  /^COMMIT (?<commit>\S+)$/,
+  /^VERDICT (?<verdict>approve|revise)$/,
+  /^CRITERION (?<id>C\d+) (?<met>met|not met): (?<text>.+)$/,
+  /^BLOCKING (?<file>\S+): (?<text>.+)$/,
+  /^NOTE (?<text>.+)$/,
+  /^SENSITIVE (?<answer>yes|no|uncertain): (?<text>.+)$/,
+  /^END$/,
+];
+// Invisible characters, or one of the words above inside a point: two points may have run together, so a problem could hide in a note.
+const UNCLEAR = /[^\P{C}\t]|[\u2028\u2029]|\b(COMMIT|VERDICT|CRITERION|BLOCKING|SENSITIVE)\b/u;
+
+export function parseReview(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const kinds = lines.map((line) => REVIEW_LINES.findIndex((form) => form.test(line)));
+  const inOrder = kinds.every((kind, i) => kind >= 0 && (i === 0 || kind >= kinds[i - 1]));
+  const once = [0, 1, 5, 6].every((kind) => kinds.filter((k) => k === kind).length === 1);
+  if (!inOrder || !once || new Set(lines).size !== lines.length) return null;
+  const found = lines.map((line, i) => REVIEW_LINES[kinds[i]].exec(line).groups ?? {});
+  const texts = found.flatMap((point) => [point.text, point.file].filter((value) => value !== undefined));
+  if (texts.some((value) => UNCLEAR.test(value) || !/[\p{L}\p{N}]/u.test(value))) return null;
+  const all = (kind) => found.filter((_, i) => kinds[i] === kind);
+  return {
+    commit: all(0)[0].commit,
+    verdict: all(1)[0].verdict,
+    criteria: all(2).map((c) => ({ id: c.id, met: c.met === 'met', evidence: c.text })),
+    blocking: all(3).map((b) => ({ file: b.file, problem: b.text })),
+    notes: all(4).map((n) => n.text),
+    sensitive: { answer: all(5)[0].answer, reason: all(5)[0].text },
+  };
 }
 
 // Strict check of what the reviewer wrote. expected = the ids of every criterion in the story. Returns a list of problems; an empty list means a valid approval.
 export function checkReview(text, sha, expected) {
-  let review;
-  try {
-    review = JSON.parse(text.trim().replace(/^```(?:json)?\n([\s\S]*)\n```$/, '$1'));
-  } catch {
-    return ['The review is not valid JSON.'];
-  }
-  const keys = ['blocking', 'commit', 'criteria', 'notes', 'sensitive', 'verdict'];
-  if (!review || typeof review !== 'object' || Object.keys(review).sort().join() !== keys.join()) return ['The review has missing or extra fields.'];
-  const { blocking, commit, criteria, notes, sensitive, verdict } = review;
-  if (![blocking, criteria, notes].every(Array.isArray)) return ['The review has a field of the wrong type.'];
+  const review = parseReview(text);
+  if (!review) return ['The review is not in the required format.'];
+  const { blocking, commit, criteria, sensitive, verdict } = review;
   const problems = [];
   if (commit !== sha) problems.push('The review is for another commit.');
   if (expected.length === 0) problems.push('The story has no acceptance criteria.');
-  const ids = criteria.map((c) => c?.id);
+  const ids = criteria.map((c) => c.id);
   const skipped = expected.filter((id) => !ids.includes(id));
   if (skipped.length) problems.push(`Not checked: ${skipped.join(', ')}.`);
   if (new Set(ids).size !== ids.length) problems.push('A criterion is answered twice.');
   if (ids.some((id) => !expected.includes(id))) problems.push('The review answers a criterion that is not in the story.');
-  if (!criteria.every((c) => c?.met === true && typeof c.evidence === 'string' && c.evidence.trim())) problems.push('An acceptance criterion is not met, or has no evidence.');
+  if (!criteria.every((c) => c.met)) problems.push('An acceptance criterion is not met.');
   if (blocking.length) problems.push('The review lists blocking problems.');
   if (verdict !== 'approve') problems.push('The verdict is not "approve".');
   if (!clearlyNotSensitive(sensitive)) problems.push(NEEDS_INDEPENDENT);
