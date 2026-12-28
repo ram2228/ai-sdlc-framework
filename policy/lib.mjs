@@ -217,11 +217,15 @@ const mentions = (text, list) => words(text).some((word) => list.has(word));
 const BEYOND_THE_SCREEN = [
   /\b(window|document|globalThis|self|process)\b/,
   // Objects that can run code, send data or keep it: WebSocket, Function, Worker and all others not named here.
-  /\bnew\s+(?!(Error|Map|Set|Array)\b)/,
-  /\bFunction\s*\(|\bconstructor\b|\beval\b|\bimport\s*\(|\brequire\s*\(/,
+  /\bnew\b(?!\s+(Error|Map|Set|Array)\b)/,
+  // These names are refused wherever they stand, not only in a call: a comment, quotes or another name for the
+  // same thing would hide the call. So a harmless "open" is refused too.
+  /\b(Function|constructor|eval|require|postMessage|open|send|sendBeacon)\b|\bimport\s*\(/,
   // Raw HTML, links and other places where text can become code or an address.
-  /\w+HTML|\b(srcDoc|srcdoc|href|src|action|formAction)\b\s*[=:]|\b(setAttribute|createContextualFragment)\b/,
-  /\b(postMessage|open|send|sendBeacon)\s*\(/,
+  /\w+HTML|\b(srcDoc|srcdoc|href|src|formAction|setAttribute|createContextualFragment)\b|\baction\b['"`\]\s]*[=:,}/]/,
+  // Other windows, and ways to write a name so that it cannot be read here.
+  /\b(parent|top|frames|opener)\s*(\?\.|[.[/])/,
+  /\\[ux]|[\w)\]]\[['"`]/,
   // Only React and files in the same folder or below. Anything else may bring any of the above.
   /\b(from|import)\s*['"](?!(react|\.\/(?!.*\.\.)[^'"]*)['"])/,
   // A comment inside an import could hide it from the check of local files, and "import.meta" can load files by pattern.
@@ -230,7 +234,7 @@ const BEYOND_THE_SCREEN = [
 
 // What page tests normally use, and what would match by accident.
 const TEST_TOOLS =
-  /\b(from|import)\s*['"](vitest|@testing-library\/(react|user-event|jest-dom(\/vitest)?))['"]|\buserEvent\b|toHaveBeenCalledTimes|\bnew (Response|Promise)\b|\bdocument\.(activeElement|body)\b(?!\s*[?!]?\s*[.[=])/g;
+  /\b(from|import)\s*['"](vitest|@testing-library\/(react|user-event|jest-dom(\/vitest)?))['"]|\buserEvent\b|toHaveBeenCalledTimes|\bnew (Response|Promise)\b|\bdocument\.(activeElement|body)\b(?!\s*[?!]?\s*[.[=/])/g;
 
 // Only folders the owner has listed as low risk. Without a list, nothing qualifies.
 const inFolder = (path, folders) => (folders ?? []).some((folder) => /^[^/.].*\/$/.test(folder) && path.startsWith(folder)) && !path.includes('..');

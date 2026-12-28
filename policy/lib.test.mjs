@@ -360,6 +360,22 @@ test('screen code that reaches beyond the screen is left to the independent revi
   }
 });
 
+test('a comment, quotes or another spelling does not hide a forbidden name', () => {
+  const never = [
+    "parent.postMessage /* harmless comment */ (payload, '*');", 'parent.postMessage// x\n(payload);', 'postMessage?.(x)', 'postMessage.call(parent, x)', 'const say = postMessage;',
+    'socket.send/**/(x)', 'open /* x */ (x)', 'const go = open;', 'navigate.sendBeacon /**/ (x)', "require/**/('x')", 'Function/**/(x)()', 'const F = Function;', 'eval/**/(x)', 'new/**/WebSocket(x)', 'new// x\nWebSocket(x)', 'new (Socket)(x)', "import/**/('./x')", 'import// x\n("./x")',
+    '<a href/**/={x}>', "<a {...{ 'href': x }}>", '<a {...{ href }}>', '<a {...{ ["href"]: x }}>', '<form {...{ action }}>', '<form action/**/={x}>', "<form {...{ 'action': x }}>",
+    "parent['post' + 'Message'](x)", "target['post' + 'Message'](x)", "load()['se' + 'nd'](x)", 'top.name', 'opener?.focus()', 'frames[0]', 'parent/**/.name', "element['inner' + 'HTML'] = x", 'p\\u006fstMessage(x)', "x['\\x6fpen']",
+  ];
+  for (const path of ['web/src/App.tsx', 'web/src/App.test.tsx']) {
+    for (const line of never) assert.equal(canReviewAutomatically([changed(path, { text: `export function Panel() {\n  ${line}\n}` })]), false, `${path}: ${line}`);
+  }
+  assert.equal(canReviewAutomatically([changed('web/src/App.test.tsx', { text: 'document.body/**/.append(x)' })]), false);
+  for (const line of ["return ['a', 'b'];", '{ top: 0 }', '// The parent keeps the text.', 'names[index]', 'const newName = opening;', 'transaction = 1']) {
+    assert.equal(canReviewAutomatically([changed('web/src/App.tsx', { text: line })]), true, line);
+  }
+});
+
 test('finds the local files that a file uses', () => {
   const paths = new Set(['a/One.tsx', 'a/one.ts', 'a/Two.ts', 'a/Two.js', 'a/deep/Three.tsx', 'a/list/index.ts', 'a/Four.js', 'a/Five.d.ts', 'a/Six.css', 'a/Seven.test.tsx']);
   const uses = (text) => localImports('a/App.tsx', text, paths);
