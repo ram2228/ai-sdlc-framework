@@ -30,6 +30,19 @@ test.each([
   expect(screen.getByRole('list').compareDocumentPosition(text)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
 
+test.each([
+  { kind: 'empty', question: '' },
+  { kind: 'only spaces', question: '   ' },
+])('says a gate has no question yet when it is $kind, and leaves the others as they are', async ({ question }) => {
+  // The spaces around the normal question show that it is not trimmed.
+  respondWith(() => Response.json([{ ...gate(1), question }, { ...gate(2), question: ' Question 2? ' }]));
+  render(<App />);
+  await screen.findByText('2 gates');
+  const [without, normal] = screen.getAllByRole('listitem');
+  expect(without.querySelector('span')?.textContent).toBe('No question yet.');
+  expect(normal.querySelector('span')?.textContent).toBe(' Question 2? ');
+});
+
 test('uses the singular for one gate, and names no last gate', async () => {
   respondWith(() => Response.json([gate(1)]));
   render(<App />);
