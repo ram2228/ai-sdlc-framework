@@ -31,6 +31,27 @@ test.each([
 });
 
 test.each([
+  { kind: 'a list of one', gates: [gate(1)], places: ['Gate 1 1 of 1'] },
+  { kind: 'a list of two', gates: [gate(1), gate(2)], places: ['Gate 1 1 of 2', 'Gate 2 2 of 2'] },
+  {
+    kind: 'a list of four',
+    gates: [gate(1), gate(2), gate(3), gate(4)],
+    places: ['Gate 1 1 of 4', 'Gate 2 2 of 4', 'Gate 3 3 of 4', 'Gate 4 4 of 4'],
+  },
+  {
+    kind: 'position numbers out of order',
+    gates: [gate(30), gate(10), gate(20)],
+    places: ['Gate 30 1 of 3', 'Gate 10 2 of 3', 'Gate 20 3 of 3'],
+  },
+])('shows the place of each gate after its name, for $kind', async ({ gates, places }) => {
+  respondWith(() => Response.json(gates));
+  render(<App />);
+  const items = await screen.findAllByRole('listitem');
+  // The question is in the span, so what is left is the name and then the place.
+  expect(items.map((item) => item.textContent?.replace(item.querySelector('span')!.textContent!, ''))).toEqual(places);
+});
+
+test.each([
   { kind: 'empty', question: '' },
   { kind: 'only spaces', question: '   ' },
 ])('says a gate has no question yet when it is $kind, and leaves the others as they are', async ({ question }) => {
