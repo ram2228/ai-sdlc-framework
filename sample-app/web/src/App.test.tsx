@@ -18,10 +18,23 @@ test('shows the gates from the API and how many there are', async () => {
   expect(document.activeElement).toBe(document.body);
 });
 
-test('uses the singular for one gate', async () => {
+test.each([
+  { gates: [gate(1), gate(2)], sentence: 'Gate 2 is the last gate.' },
+  // Out of position order: the last in the list counts, not the highest position.
+  { gates: [gate(3), gate(1), gate(2)], sentence: 'Gate 2 is the last gate.' },
+  { gates: [gate(1), gate(2), gate(3), gate(4)], sentence: 'Gate 4 is the last gate.' },
+])('names the last gate in a list of $gates.length, under the list', async ({ gates, sentence }) => {
+  respondWith(() => Response.json(gates));
+  render(<App />);
+  const text = await screen.findByText(sentence);
+  expect(screen.getByRole('list').compareDocumentPosition(text)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});
+
+test('uses the singular for one gate, and names no last gate', async () => {
   respondWith(() => Response.json([gate(1)]));
   render(<App />);
   expect(await screen.findByText('1 gate')).toBeTruthy();
+  expect(screen.queryByText(/is the last gate\./)).toBeNull();
 });
 
 test('says there are no gates when the list is empty, instead of a count', async () => {
@@ -29,6 +42,7 @@ test('says there are no gates when the list is empty, instead of a count', async
   render(<App />);
   expect(await screen.findByText('There are no gates yet.')).toBeTruthy();
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
+  expect(screen.queryByText(/is the last gate\./)).toBeNull();
 });
 
 test('shows no count while loading', () => {
@@ -37,6 +51,7 @@ test('shows no count while loading', () => {
   expect(screen.getByText('Loading…')).toBeTruthy();
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
+  expect(screen.queryByText(/is the last gate\./)).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
 
@@ -92,5 +107,6 @@ test('says so when the API fails, and shows no count', async () => {
   expect((await screen.findByRole('alert')).textContent).toContain('could not be loaded');
   expect(screen.queryByText(/^\d+ gates?$/)).toBeNull();
   expect(screen.queryByText('There are no gates yet.')).toBeNull();
+  expect(screen.queryByText(/is the last gate\./)).toBeNull();
   expect(document.activeElement).toBe(document.body);
 });
