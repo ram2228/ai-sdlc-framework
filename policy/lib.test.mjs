@@ -16,6 +16,7 @@ import {
   MAX_REVIEWS,
   nextFixStep,
   parseAutomaticReview,
+  scopeFingerprint,
   parseDecisions,
   parseReview,
   pickNextStory,
@@ -128,11 +129,12 @@ test('needs the full commit, and never accepts a shortened one', () => {
   }
 });
 
-test('scope is recorded alone and without a commit', () => {
+test('scope is recorded alone', () => {
   const scope = { review: false, scope: true, sha: '-' };
   assert.equal(parseDecisions(run({ display_title: title(scope) }), ctx)[0].kind, 'scope');
   assert.deepEqual(parseDecisions(run({ display_title: title({ ...scope, review: true }) }), ctx), []);
-  assert.deepEqual(parseDecisions(run({ display_title: title({ ...scope, sha: SHA }) }), ctx), []);
+  assert.equal(parseDecisions(run({ display_title: title({ ...scope, sha: SHA }) }), ctx)[0].sha, SHA);
+  assert.deepEqual(parseDecisions(run({ display_title: title({ sha: '-' }) }), ctx), [], 'a pull request needs its commit');
 });
 
 test('a commit that shares the first 39 characters does not inherit an approval', () => {
@@ -642,8 +644,11 @@ test('two separate runs must approve the same commit and story, with the rules o
 
 test('an automatic approval counts in active mode only, and never for risky changes', () => {
   const approve = [1, 2].map((runNumber) => ({ number: 7, sha: SHA, story: STORY, rules: RULES, verdict: 'approve', runNumber }));
-  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
-    evaluate({ number: 7, sha, files, decisions, automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story, rules: RULES } }).allowed;
+  const milestone = { number: 1, state: 'open', title: 'M', description: 'Goal' };
+  const issue = { state: 'open', labels: [{ name: 'story' }], milestone };
+  const scope = (verdict, runNumber = 1, about = milestone) => ({ kind: 'scope', verdict, number: about.number, sha: scopeFingerprint(about), runNumber });
+  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY, scopes = [scope('approve')], from = issue) =>
+    evaluate({ number: 7, sha, files, decisions: [...scopes, ...decisions], automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story, issue: from, rules: RULES } }).allowed;
   const app = [changed('web/src/App.tsx')];
   assert.equal(allowed('active', app), true);
   assert.equal(allowed('shadow', app), false);
@@ -659,6 +664,18 @@ test('an automatic approval counts in active mode only, and never for risky chan
     assert.equal(allowed('active', app, approve, [], SHA, storyFingerprint(edited)), false, 'story edited after the review');
   }
   assert.equal(allowed('active', app, approve, [], SHA, null), false, 'no trusted story');
+  const scoped = (scopes, from) => allowed('active', app, approve, [], SHA, STORY, scopes, from);
+  assert.equal(scoped([]), false, 'scope never approved');
+  assert.equal(scoped([scope('approve', 1, { ...milestone, number: 2 })]), false, 'scope of another milestone');
+  assert.equal(scoped([{ ...scope('approve'), sha: '-' }]), false, 'approval without the code of the text');
+  const others = {
+    'no story': null, 'story without a milestone': { ...issue, milestone: null }, 'closed story': { ...issue, state: 'closed' },
+    'ordinary issue': { ...issue, labels: [{ name: 'bug' }] }, 'closed milestone': { ...issue, milestone: { ...milestone, state: 'closed' } },
+    'new title': { ...issue, milestone: { ...milestone, title: 'N' } }, 'new goal': { ...issue, milestone: { ...milestone, description: 'Goal 2' } },
+  };
+  for (const [name, from] of Object.entries(others)) assert.equal(scoped([scope('approve')], from), false, name);
+  for (const verdict of ['revise', 'pending']) assert.equal(scoped([scope('approve'), scope(verdict, 2)]), false, `newest scope decision: ${verdict}`);
+  assert.equal(scoped([scope('revise'), scope('approve', 2)]), true, 'scope approved again');
 });
 
 test('the automatic reviewer has no tools and cannot write', () => {

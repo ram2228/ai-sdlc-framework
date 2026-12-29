@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/ram2228/ai-sdlc-framework/actions/workflows/ci.yml)
 
-A delivery process where AI writes the code, a different AI reviews it, automated checks test it, and a person decides at four gates. By [PermiesIntelli](https://www.permiesintelli.com).
+A delivery process where AI writes the code, automated checks test it, a different AI reviews it, and a person decides at four gates. Only small, low-risk changes can merge on two reviews by the same AI family. By [PermiesIntelli](https://www.permiesintelli.com).
 
 **Status: early.** The framework is being built and tested in the open. It has not delivered a production system yet.
 
@@ -12,7 +12,7 @@ flowchart LR
   B --> C[Pull request]
   C --> D[Automated checks]
   D -->|fail, max 3 tries| B
-  D --> E[Independent AI review]
+  D --> E[AI review]
   E -->|revise| B
   E --> F{High risk?}
   F -->|yes| G[Owner decides]

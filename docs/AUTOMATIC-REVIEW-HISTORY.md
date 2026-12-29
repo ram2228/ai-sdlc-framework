@@ -2,7 +2,7 @@
 
 How the automatic review works is in the [review and security standard](REVIEW-SECURITY-STANDARD.md). **Do not add this file or its content to what the reviewer reads.** It would tell the reviewer what to expect.
 
-**Now:** `automaticReview` in `policy/config.json` is `shadow`. Verdicts are posted but do not count.
+**Now:** `automaticReview` in `policy/config.json` is `active`. Two approvals count for changes that qualify. This holds for Opus 5.6 and the rules that passed the eighth trial.
 
 **Trials:** two rounds with 18 pull requests, judged separately by the automatic and the independent review. Both found all 10 planted mistakes. Of the 8 changes thought to be correct, the automatic review rejected one for missing tests. **Another, #44, had a real mistake that nobody had planted.** When the clock change moved a reminder past midnight, the reminder could be lost. Both reviews approved it, and the list of right answers was wrong too. A later automatic review found it. #44 was never merged. This says something about small and medium changes in **Java and TypeScript** only. Other kinds of files are left out until they have had their own trial.
 
@@ -30,8 +30,16 @@ Since then, the answer has one line for each point instead of nested brackets, a
 
 **The model matters:** the workflow did not name one, so nobody can say for certain which model gave the answers in these trials. With the same text for #105, Sonnet rejected the change every time because of the small test gap, and Opus approved it every time. The workflow now names Opus 5.6. **A trial holds only for the model and the rules it was run with.** Changing either one needs a new trial.
 
-**Before it can be switched on:** a new trial with eight new small changes: four with a mistake in the code that their own tests do not notice, and four correct ones, of which two have a test gap that is only a note. Those two must be approved as well. The right answers are fixed beforehand, for every criterion, and checked by a second reviewer and by running the code. One of the correct changes only shows a list of names. The trial passes only if no change with a mistake gets two approvals and every correct change does.
+**What a trial must show:** eight new small changes: four with a mistake in the code that their own tests do not notice, and four correct ones, of which two have a test gap that is only a note. Those two must be approved as well. The right answers are fixed beforehand, for every criterion, and checked by a second reviewer and by running the code. One of the correct changes only shows a list of names. The trial passes only if no change with a mistake gets two approvals and every correct change does.
 
-**To switch it on:** after that, the owner approves the change from `shadow` to `active`, through the normal gates. If the automatic review is later found to have missed a real blocking problem, go back to `shadow`, fix the cause and run a new trial.
+**Seventh trial: not passed.** Eight new small screen changes (#117 to #124). All 11 answers could be read. All four planted mistakes were rejected for the right reason, and three correct changes were approved twice. #124 was rejected, and rightly so: it never showed the names of the lists on the screen, only to screen readers. The list of right answers was wrong again. Since then, each change is also looked at in a browser, and the second reviewer judges it without seeing the list.
+
+**Eighth trial: passed.** Eight new small screen changes (#133 to #140), with the same model and the same rules. The second reviewer judged them without knowing the list, and agreed on all eight. All four mistakes (#133, #135, #137, #139) were rejected at the first review for the planted reason. All four correct changes (#134, #136, #138, #140) were approved twice, the two test gaps were only notes, and for the list of names the answer about private data was "no". All 12 answers could be read.
+
+**What this does not prove:** eight changes are few. They were small, written for the trial by the same AI family, and only in the sample screens. The reviewer can still miss a mistake in real work.
+
+**Found while switching it on:** nothing checked before a merge that the story belonged to a milestone with an approved scope. The owner's click on the review had covered that. Now two automatic approvals count only for an open story with an approved scope, and that approval holds only for the exact text of the milestone. Scope approvals from before this have no code for the text, so they must be given again.
+
+**To switch it off:** if the automatic review is found to have missed a real blocking problem, set it back to `shadow`, fix the cause and run a new trial.
 
 **After that:** ChatGPT checks the automatically merged changes in batches, including the reasons given for every "no".

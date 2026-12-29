@@ -9,6 +9,7 @@ import {
   isConfirmed,
   isManifest,
   isReviewLink,
+  isScopeApproved,
   isSmall,
   localImports,
   needsText,
@@ -18,6 +19,7 @@ import {
   pickNextStory,
   NEEDS_INDEPENDENT,
   protectedPaths,
+  scopeFingerprint,
   storyFingerprint,
 } from './lib.mjs';
 
@@ -66,8 +68,8 @@ async function loadAutomatic(branch, pr) {
   const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
   // Without a trusted story there is nothing to review against.
-  const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
-  return { mode: config.automaticReview, folders: config.automaticFolders, story, rules, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
+  const issue = await loadStory(pr).catch(() => null);
+  return { mode: config.automaticReview, folders: config.automaticFolders, issue, story: issue?.fingerprint ?? null, rules, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function latestCi(sha) {
@@ -115,10 +117,13 @@ async function startNextStory(branch) {
   const open = await list('/pulls?state=open');
   if (open.some((p) => p.head.ref.startsWith('claude/'))) return console.log('A Claude pull request is still open.');
   const decisions = await loadDecisions(branch);
-  const newestFirst = decisions.filter((d) => d.kind === 'scope').sort((a, b) => b.runNumber - a.runNumber);
+  const newestFirst = decisions.filter((d) => d.kind === 'scope' && d.verdict === 'approve').sort((a, b) => b.runNumber - a.runNumber);
   const milestones = [...new Set(newestFirst.map((d) => d.number))];
   for (const number of milestones) {
-    if (newestFirst.find((d) => d.number === number).verdict !== 'approve') continue;
+    if (!isScopeApproved(decisions, await gh('GET', `/milestones/${number}`).catch(() => null))) {
+      console.log(`Milestone ${number}: closed, changed since it was approved, or the scope was withdrawn.`);
+      continue;
+    }
     const story = pickNextStory(await list(`/issues?milestone=${number}&state=open`), [config.ownerId]);
     if (!story) continue;
     await label(story.number, 'in-progress');
@@ -227,7 +232,7 @@ async function assess(number, branch) {
   // Every input of this judgement, to compare it with another reading.
   const inputs = JSON.stringify([
     sha, pr.body, pr.draft, pr.base.ref, pr.base.sha, pr.head.ref, files, ci,
-    decisions.filter(about), automatic.mode, automatic.story, automatic.reviews.filter(about),
+    decisions.filter(about), automatic.mode, automatic.story, automatic.issue?.milestone && scopeFingerprint(automatic.issue.milestone), automatic.reviews.filter(about),
   ]);
   return { pr, sha, result, ci, automatic, inputs, mayMerge: byClaude && !pr.draft && ci === 'success' && result.allowed };
 }
@@ -277,14 +282,20 @@ async function checkDecision() {
     { ownerId: config.ownerId, defaultBranch: branch },
   );
   if (!decisions.length) {
-    throw new Error('Not recorded. Only the owner can decide, on the default branch. Tick at least one box. A pull request needs its full 40-character commit. Scope is recorded alone, with - as the commit.');
+    throw new Error('Not recorded. Only the owner can decide, on the default branch. Tick at least one box. A pull request needs its full 40-character commit. Scope is recorded alone.');
   }
   const { verdict } = decisions[0];
   if (!isConfirmed(typed, verdict, decisions[0].number)) {
     throw new Error(`Not recorded. In the last box, the owner must type: ${verdict.toUpperCase()} ${decisions[0].number}`);
   }
   const kinds = decisions.map((d) => d.kind);
-  if (kinds.includes('scope')) return console.log(`scope ${verdict} recorded for milestone ${NUMBER}`);
+  if (kinds.includes('scope')) {
+    const milestone = await gh('GET', `/milestones/${NUMBER}`);
+    if (verdict === 'approve' && !isScopeApproved(decisions, milestone)) {
+      throw new Error(`Not recorded. The approval must name the exact text of an open milestone. Read milestone ${NUMBER} again ("${milestone.title}"), and then enter this code as the commit: ${scopeFingerprint(milestone)}`);
+    }
+    return console.log(`scope ${verdict} recorded for milestone ${NUMBER}`);
+  }
   if (kinds.includes('independent-review') && !isReviewLink(link)) {
     throw new Error('Not recorded. The independent review needs an https link to the review itself.');
   }
