@@ -43,6 +43,7 @@ export function App() {
           {gates.length === 0 ? 'There are no gates yet.' : gates.length === 1 ? '1 gate' : `${gates.length} gates`}
         </p>
       )}
+      {!failed && gates && gates.length > 1 && <p>{gates[0].name} is the first gate.</p>}
       <ol>
         {gates?.map((gate, index) => (
           <li key={gate.position}>
