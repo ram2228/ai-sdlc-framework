@@ -51,6 +51,7 @@ export function App() {
           </li>
         ))}
       </ol>
+      {!failed && gates && gates.length > 1 && <p>{gates[gates.length - 1].name} is the last gate.</p>}
     </main>
   );
 }
