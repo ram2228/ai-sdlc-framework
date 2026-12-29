@@ -66,8 +66,8 @@ async function loadAutomatic(branch, pr) {
   const runs = await list(`/actions/workflows/${config.reviewWorkflow}/runs?event=workflow_dispatch`, 'workflow_runs');
   const context = { defaultBranch: branch, reviewWorkflow: config.reviewWorkflow };
   // Without a trusted story there is nothing to review against.
-  const story = await loadStory(pr).then((s) => s.fingerprint, () => null);
-  return { mode: config.automaticReview, folders: config.automaticFolders, story, rules, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
+  const story = await loadStory(pr).catch(() => null);
+  return { mode: config.automaticReview, folders: config.automaticFolders, story: story?.fingerprint ?? null, milestone: story?.milestone?.number ?? null, rules, reviews: runs.map((r) => parseAutomaticReview(r, context)).filter(Boolean) };
 }
 
 async function latestCi(sha) {

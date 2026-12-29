@@ -11,8 +11,8 @@ Automation does the routine work. A named person decides at four gates.
 | Write code and tests | Claude, automatically | A patch, published as a pull request |
 | Run checks | GitHub Actions | Lint, unit, integration, end-to-end, secret and dependency scans, Docker build |
 | Fix failures | Claude, at most 3 attempts per pull request | New commit, or the `needs-human` label |
-| First-pass review of low-risk changes | A separate Claude job | Posted on the pull request. On trial, so it does not count yet |
-| Independent review | ChatGPT, a different model from the author | Approve or revise, for one exact commit |
+| First-pass review of low-risk changes | A separate Claude job | Two approvals replace the independent review, for small changes in the listed folders only |
+| Independent review of all other changes | ChatGPT, a different model from the author | Approve or revise, for one exact commit |
 | **Gate 2: architecture** | **Owner** | Design decision approved |
 | **Gate 3: security and data** | **Owner** | Needed for every high or critical change |
 | Merge | Policy workflow, automatically | Next approved story starts |
@@ -36,7 +36,9 @@ The workflow run is the record. It holds the person, the decision, the commit an
 The independent review is done by someone other than the owner. The owner records its result with a link to the review, and it does not count without one. That is not the owner's own review.
 
 What is enforced today:
-- Independent review blocks every merge.
+- Every merge needs an independent review. The only exception is a small, low-risk change that qualifies for the [automatic review](REVIEW-SECURITY-STANDARD.md#automatic-first-pass-review): there, two automatic approvals are enough, and Claude's pull request then merges without the owner.
+- The exception holds only for a story in a milestone whose scope the owner approved. If the scope decision is withdrawn, or the story leaves the milestone, the owner is asked again.
+- A story added later to an approved milestone is covered by that approval. Approve a milestone only if that is fine, and withdraw the scope to stop it.
 - The security and data gate blocks high and critical changes.
 - The architecture gate blocks new libraries, containers and services. Other design changes depend on the reviewer noticing them.
 - "Revise" on any gate blocks a merge.
@@ -55,7 +57,7 @@ What is enforced today:
 - Every acceptance criterion is met and has a test.
 - All checks pass.
 - Permission checks and input validation are tested where they apply.
-- Independent review approved this exact commit, and the required gates are recorded.
+- Independent review, or two automatic approvals where they are enough, approved this exact commit, and the required gates are recorded.
 - Documentation matches the change.
 
 ## When automation stops

@@ -427,8 +427,10 @@ export function evaluate({ number, sha, files, source, decisions, automatic = { 
   );
   const eligible = canReviewAutomatically(files, automatic.folders, source);
   const automaticVerdict = automaticResult(automatic.reviews, { number, sha, story: automatic.story, rules: automatic.rules });
+  // Without the owner's click on the review, the story must belong to a milestone whose scope the owner approved.
+  const scoped = Boolean(automatic.milestone) && latestVerdict(decisions, { kind: 'scope', number: automatic.milestone })?.verdict === 'approve';
   // The owner's recorded result always comes first. The automatic one only fills a gap.
-  if (automatic.mode === 'active' && eligible && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
+  if (automatic.mode === 'active' && eligible && scoped && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
     verdicts['independent-review'] = 'approve';
   }
   const missing = needed.filter((kind) => verdicts[kind] !== 'approve');

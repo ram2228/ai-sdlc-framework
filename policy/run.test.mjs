@@ -13,9 +13,17 @@ import { storyFingerprint } from './lib.mjs';
 const SHA = 'a'.repeat(40);
 const OWNER = JSON.parse(readFileSync(new URL('./config.json', import.meta.url))).ownerId;
 const stories = {
-  3: { number: 3, title: 'Small', body: '### Acceptance criteria\n- One', user: { id: OWNER } },
+  3: { number: 3, title: 'Small', body: '### Acceptance criteria\n- One', user: { id: OWNER }, milestone: { number: 1 } },
   9: { number: 9, title: 'Other', body: '### Acceptance criteria\n- Two', user: { id: OWNER } },
 };
+
+const decisionRun = (over = {}) => ({
+  display_title: `decision verdict=revise review=true architecture=false security=false production=false scope=false number=7 sha=${SHA}`,
+  event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 5, actor: { id: OWNER }, triggering_actor: { id: OWNER }, ...over,
+});
+// A decision about the scope of milestone 1.
+const scopeRun = (verdict, over = {}) =>
+  decisionRun({ display_title: `decision verdict=${verdict} review=false architecture=false security=false production=false scope=true number=1 sha=-`, run_number: 1, ...over });
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
@@ -32,7 +40,7 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
     files: [{ filename: 'web/src/App.tsx', status: 'modified', patch: '+x', changes: 1 }],
     text: 'export const x = 1;',
     sha: undefined, // the hash GitHub lists for the file; by default the right one
-    decisions: [],
+    decisions: [scopeRun('approve')],
     ci: 'success',
     rules: 'd'.repeat(40), // the newest commit on main
     others: {}, // other files in the repository, with their text
@@ -94,11 +102,6 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
   return { writes, error, merge: writes.find((w) => w.call === 'PUT /pulls/7/merge') };
 }
 
-const decisionRun = (over = {}) => ({
-  display_title: `decision verdict=revise review=true architecture=false security=false production=false scope=false number=7 sha=${SHA}`,
-  event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 5, actor: { id: OWNER }, triggering_actor: { id: OWNER }, ...over,
-});
-
 test('active mode merges exactly the reviewed commit', async () => {
   assert.deepEqual((await runPolicy()).merge.body, { sha: SHA, merge_method: 'squash' });
 });
@@ -129,10 +132,7 @@ test('after a merge the story is closed', async () => {
 // The owner approved this pull request and the scope, and story 12 is waiting to be started.
 const nextStoryWaiting = (g) => {
   const title = decisionRun().display_title.replace('verdict=revise', 'verdict=approve');
-  g.decisions = [
-    decisionRun({ display_title: title }),
-    decisionRun({ run_number: 6, display_title: title.replace('review=true', 'review=false').replace('scope=false', 'scope=true').replace(/number=.*/, 'number=1 sha=-') }),
-  ];
+  g.decisions = [decisionRun({ display_title: title }), scopeRun('approve', { run_number: 6 })];
   g.backlog = [{ number: 12, state: 'open', title: 'Next', body: '', user: { id: OWNER }, labels: [{ name: 'story' }] }];
 };
 const startedStories = (writes) => writes.filter((w) => w.call === 'POST /actions/workflows/claude-work.yml/dispatches').map((w) => w.body.inputs.number);
@@ -260,6 +260,15 @@ test('trial and off mode never merge on an automatic review', async () => {
   for (const mode of ['shadow', 'off']) assert.equal((await runPolicy({ mode })).merge, undefined, mode);
 });
 
+test('without an approved scope two approvals do not merge, and the owner is asked', async () => {
+  const cases = { 'no milestone': (g) => { g.stories[3].milestone = null; }, 'scope not approved': (g) => { g.decisions = []; } };
+  for (const [name, change] of Object.entries(cases)) {
+    const { writes, merge } = await runPolicy({ change });
+    assert.equal(merge, undefined, name);
+    assert.ok(writes.some((w) => w.call === 'POST /issues/7/comments' && w.body.body.includes('independent-review')), name);
+  }
+});
+
 // Everything a merge depends on. Each one must stop the merge when it changes at the last moment.
 const changes = {
   'linked to another story': (g) => { g.pr.body = 'Closes #9'; },
@@ -276,6 +285,8 @@ const changes = {
   'a third review started': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 3, status: 'in_progress', conclusion: null }); },
   'the rules changed': (g) => { g.rules = 'e'.repeat(40); },
   'checks started failing': (g) => { g.ci = 'failure'; },
+  'scope withdrawn': (g) => { g.decisions.push(scopeRun('revise', { run_number: 6 })); },
+  'story taken out of the milestone': (g) => { g.stories[3].milestone = null; },
   'owner said revise': (g) => { g.decisions.push(decisionRun()); },
   'owner is deciding': (g) => { g.decisions.push(decisionRun({ status: 'in_progress', conclusion: null })); },
   'newer review said revise': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 3, conclusion: 'failure' }); },

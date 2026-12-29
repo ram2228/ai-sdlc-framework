@@ -642,8 +642,9 @@ test('two separate runs must approve the same commit and story, with the rules o
 
 test('an automatic approval counts in active mode only, and never for risky changes', () => {
   const approve = [1, 2].map((runNumber) => ({ number: 7, sha: SHA, story: STORY, rules: RULES, verdict: 'approve', runNumber }));
-  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY) =>
-    evaluate({ number: 7, sha, files, decisions, automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story, rules: RULES } }).allowed;
+  const scope = (verdict, runNumber = 1, number = 1) => ({ kind: 'scope', verdict, number, sha: '-', runNumber });
+  const allowed = (mode, files, reviews = approve, decisions = [], sha = SHA, story = STORY, scopes = [scope('approve')], milestone = 1) =>
+    evaluate({ number: 7, sha, files, decisions: [...scopes, ...decisions], automatic: { mode, folders: files.map((f) => `${f.filename.split('/')[0]}/`), reviews, story, milestone, rules: RULES } }).allowed;
   const app = [changed('web/src/App.tsx')];
   assert.equal(allowed('active', app), true);
   assert.equal(allowed('shadow', app), false);
@@ -659,6 +660,12 @@ test('an automatic approval counts in active mode only, and never for risky chan
     assert.equal(allowed('active', app, approve, [], SHA, storyFingerprint(edited)), false, 'story edited after the review');
   }
   assert.equal(allowed('active', app, approve, [], SHA, null), false, 'no trusted story');
+  const scoped = (scopes, milestone) => allowed('active', app, approve, [], SHA, STORY, scopes, milestone);
+  assert.equal(scoped([]), false, 'scope never approved');
+  assert.equal(scoped([scope('approve', 1, 2)]), false, 'scope of another milestone');
+  assert.equal(scoped([scope('approve')], null), false, 'story without a milestone');
+  for (const verdict of ['revise', 'pending']) assert.equal(scoped([scope('approve'), scope(verdict, 2)]), false, `newest scope decision: ${verdict}`);
+  assert.equal(scoped([scope('revise'), scope('approve', 2)]), true, 'scope approved again');
 });
 
 test('the automatic reviewer has no tools and cannot write', () => {
