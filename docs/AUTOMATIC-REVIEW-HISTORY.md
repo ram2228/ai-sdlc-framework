@@ -38,7 +38,7 @@ Since then, the answer has one line for each point instead of nested brackets, a
 
 **What this does not prove:** eight changes are few. They were small, written for the trial by the same AI family, and only in the sample screens. The reviewer can still miss a mistake in real work.
 
-**Found while switching it on:** nothing checked before a merge that the story belonged to a milestone with an approved scope. The owner's click on the review had covered that. Now two automatic approvals count only with an approved scope.
+**Found while switching it on:** nothing checked before a merge that the story belonged to a milestone with an approved scope. The owner's click on the review had covered that. Now two automatic approvals count only for an open story with an approved scope, and that approval holds only for the exact text of the milestone. Scope approvals from before this have no code for the text, so they must be given again.
 
 **To switch it off:** if the automatic review is found to have missed a real blocking problem, set it back to `shadow`, fix the cause and run a new trial.
 

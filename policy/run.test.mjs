@@ -8,12 +8,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { storyFingerprint } from './lib.mjs';
+import { scopeFingerprint, storyFingerprint } from './lib.mjs';
 
 const SHA = 'a'.repeat(40);
 const OWNER = JSON.parse(readFileSync(new URL('./config.json', import.meta.url))).ownerId;
+const milestone = { number: 1, state: 'open', title: 'M', description: 'Goal' };
+const second = { number: 2, state: 'open', title: 'M2', description: 'Goal' };
 const stories = {
-  3: { number: 3, title: 'Small', body: '### Acceptance criteria\n- One', user: { id: OWNER }, milestone: { number: 1 } },
+  3: { number: 3, title: 'Small', body: '### Acceptance criteria\n- One', user: { id: OWNER }, state: 'open', labels: [{ name: 'story' }], milestone },
   9: { number: 9, title: 'Other', body: '### Acceptance criteria\n- Two', user: { id: OWNER } },
 };
 
@@ -21,9 +23,9 @@ const decisionRun = (over = {}) => ({
   display_title: `decision verdict=revise review=true architecture=false security=false production=false scope=false number=7 sha=${SHA}`,
   event: 'workflow_dispatch', head_branch: 'main', status: 'completed', conclusion: 'success', run_number: 5, actor: { id: OWNER }, triggering_actor: { id: OWNER }, ...over,
 });
-// A decision about the scope of milestone 1.
-const scopeRun = (verdict, over = {}) =>
-  decisionRun({ display_title: `decision verdict=${verdict} review=false architecture=false security=false production=false scope=true number=1 sha=-`, run_number: 1, ...over });
+// A decision about the scope of a milestone.
+const scopeRun = (verdict, over = {}, about = milestone) =>
+  decisionRun({ display_title: `decision verdict=${verdict} review=false architecture=false security=false production=false scope=true number=${about.number} sha=${scopeFingerprint(about)}`, run_number: 1, ...over });
 
 // change(github, look) may edit the fake data. look = how often the pull request has been loaded.
 // during(github, look, path) runs before every read is answered, to change data in the middle of a look.
@@ -37,6 +39,7 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
       head: { sha: SHA, ref: 'claude/story-3', repo: { full_name: 'o/r' } },
     },
     stories: structuredClone(stories),
+    milestone,
     files: [{ filename: 'web/src/App.tsx', status: 'modified', patch: '+x', changes: 1 }],
     text: 'export const x = 1;',
     sha: undefined, // the hash GitHub lists for the file; by default the right one
@@ -81,6 +84,7 @@ async function runPolicy({ mode = 'active', folders = ['web/src/'], change = () 
       if (path.includes('owner-decision.yml')) return runs(github.decisions);
       if (path.includes('claude-review.yml')) return runs(github.reviews);
       if (path.includes('/ci.yml/')) return runs(github.ciRuns ?? [{ run_number: 1, status: 'completed', conclusion: github.ci }]);
+      if (path === '/milestones/1') return send(github.milestone);
       if (path === '/issues') return send(github.backlog ?? []);
       if (path.startsWith('/issues/') && !path.endsWith('/comments')) return send(github.stories[path.split('/')[2]]);
       return send(path.includes('/runs') ? { workflow_runs: [] } : []);
@@ -135,6 +139,19 @@ const nextStoryWaiting = (g) => {
   g.decisions = [decisionRun({ display_title: title }), scopeRun('approve', { run_number: 6 })];
   g.backlog = [{ number: 12, state: 'open', title: 'Next', body: '', user: { id: OWNER }, labels: [{ name: 'story' }] }];
 };
+
+test('the next story starts only while the milestone is open and says what the owner approved', async () => {
+  const cases = {
+    'as approved': [() => {}, ['12']],
+    'new goal': [(g) => { g.milestone = { ...milestone, description: 'More' }; }, []],
+    closed: [(g) => { g.milestone = { ...milestone, state: 'closed' }; }, []],
+    withdrawn: [(g) => { g.decisions.push(scopeRun('revise', { run_number: 7 })); }, []],
+  };
+  for (const [name, [change, started]] of Object.entries(cases)) {
+    const { writes } = await runPolicy({ mode: 'off', change: (g) => { nextStoryWaiting(g); change(g); } });
+    assert.deepEqual(startedStories(writes), started, name);
+  }
+});
 const startedStories = (writes) => writes.filter((w) => w.call === 'POST /actions/workflows/claude-work.yml/dispatches').map((w) => w.body.inputs.number);
 
 test('the next story starts only after the finished one is closed', async () => {
@@ -233,22 +250,31 @@ test('an old success never outlives a newer run', async () => {
 
 test('a decision counts only when the owner typed the verdict and the number', async () => {
   const approve = decisionRun().display_title.replace('verdict=revise', 'verdict=approve');
-  const scope = approve.replace('review=true', 'review=false').replace('scope=false', 'scope=true').replace(/number=.*/, 'number=1 sha=-');
+  const scope = scopeRun('approve').display_title;
   const record = async (title, vars) => {
     const thisRun = decisionRun({ display_title: title, status: 'in_progress', conclusion: null });
     const { writes, error } = await runPolicy({
       command: 'check-decision', mayFail: true, change: () => {}, during: (g) => { g.thisRun = thisRun; },
       vars: { RUN_ID: '77', SHA, REVIEW_LINK: 'https://chatgpt.com/c/1', ...vars },
     });
-    return { recorded: !error, comments: writes.length };
+    return { recorded: !error, comments: writes.length, error };
   };
-  for (const CONFIRM of ['APPROVE 7', ' approve  7 ']) assert.deepEqual(await record(approve, { NUMBER: '7', CONFIRM }), { recorded: true, comments: 1 }, CONFIRM);
+  for (const CONFIRM of ['APPROVE 7', ' approve  7 ']) assert.deepEqual(await record(approve, { NUMBER: '7', CONFIRM }), { recorded: true, comments: 1, error: null }, CONFIRM);
   for (const CONFIRM of [undefined, '', '7', 'APPROVE', 'APPROVE 8', 'APPROVE 77', 'REVISE 7', 'yes']) {
-    assert.deepEqual(await record(approve, { NUMBER: '7', CONFIRM }), { recorded: false, comments: 0 }, String(CONFIRM));
+    const { recorded, comments } = await record(approve, { NUMBER: '7', CONFIRM });
+    assert.deepEqual({ recorded, comments }, { recorded: false, comments: 0 }, String(CONFIRM));
   }
   assert.equal((await record(approve.replace('verdict=approve', 'verdict=revise'), { NUMBER: '7', CONFIRM: 'REVISE 7' })).recorded, true);
-  assert.equal((await record(scope, { NUMBER: '1', SHA: '-', CONFIRM: 'APPROVE 1' })).recorded, true);
-  assert.equal((await record(scope, { NUMBER: '1', SHA: '-', CONFIRM: '' })).recorded, false);
+  assert.equal((await record(scope, { NUMBER: '1', CONFIRM: 'APPROVE 1' })).recorded, true);
+  assert.equal((await record(scope, { NUMBER: '1', CONFIRM: '' })).recorded, false);
+  // An approval without the right code is refused, and the message gives the code.
+  for (const sha of ['-', SHA]) {
+    const { recorded, error } = await record(scope.replace(/sha=.*/, `sha=${sha}`), { NUMBER: '1', CONFIRM: 'APPROVE 1' });
+    assert.equal(recorded, false);
+    assert.ok(error.includes(scopeFingerprint(milestone)));
+  }
+  const revise = scopeRun('revise').display_title.replace(/sha=.*/, 'sha=-');
+  assert.equal((await record(revise, { NUMBER: '1', CONFIRM: 'REVISE 1' })).recorded, true, 'scope can be withdrawn without the code');
 });
 
 test('nothing is closed without a merge', async () => {
@@ -261,7 +287,7 @@ test('trial and off mode never merge on an automatic review', async () => {
 });
 
 test('without an approved scope two approvals do not merge, and the owner is asked', async () => {
-  const cases = { 'no milestone': (g) => { g.stories[3].milestone = null; }, 'scope not approved': (g) => { g.decisions = []; } };
+  const cases = { 'no milestone': (g) => { g.stories[3].milestone = null; }, 'scope not approved': (g) => { g.decisions = []; }, 'ordinary issue': (g) => { g.stories[3].labels = []; }, 'closed story': (g) => { g.stories[3].state = 'closed'; } };
   for (const [name, change] of Object.entries(cases)) {
     const { writes, merge } = await runPolicy({ change });
     assert.equal(merge, undefined, name);
@@ -287,6 +313,12 @@ const changes = {
   'checks started failing': (g) => { g.ci = 'failure'; },
   'scope withdrawn': (g) => { g.decisions.push(scopeRun('revise', { run_number: 6 })); },
   'story taken out of the milestone': (g) => { g.stories[3].milestone = null; },
+  'story moved to a milestone that is not approved': (g) => { g.stories[3].milestone = second; },
+  'story moved to another approved milestone': (g) => { g.stories[3].milestone = second; g.decisions.push(scopeRun('approve', { run_number: 6 }, second)); },
+  'goal of the milestone changed': (g) => { g.stories[3].milestone = { ...milestone, description: 'More' }; },
+  'milestone closed': (g) => { g.stories[3].milestone = { ...milestone, state: 'closed' }; },
+  'story closed': (g) => { g.stories[3].state = 'closed'; },
+  'story label removed': (g) => { g.stories[3].labels = []; },
   'owner said revise': (g) => { g.decisions.push(decisionRun()); },
   'owner is deciding': (g) => { g.decisions.push(decisionRun({ status: 'in_progress', conclusion: null })); },
   'newer review said revise': (g) => { g.reviews.push({ ...g.reviews[0], run_number: 3, conclusion: 'failure' }); },

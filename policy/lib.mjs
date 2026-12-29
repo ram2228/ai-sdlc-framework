@@ -135,7 +135,8 @@ export function parseDecisions(run, { ownerId, defaultBranch }) {
   const [number, sha] = rest.slice(5);
   const kinds = [...PR_KINDS, 'scope'].filter((_, i) => rest[i] === 'true');
   // Scope belongs to a milestone and the rest to one commit, so they never share a run.
-  if (kinds.includes('scope') ? kinds.length > 1 || sha !== '-' : sha === '-') return [];
+  // For scope, the last value is the code of the milestone's text. Without that code an approval covers nothing.
+  if (kinds.includes('scope') ? kinds.length > 1 : sha === '-') return [];
   return kinds.map((kind) => ({
     kind,
     verdict: finished ? verdict : 'pending',
@@ -420,6 +421,22 @@ export function checkReview(text, sha, expected) {
 
 // automatic = { mode, folders, reviews, story, rules }. A review counts only for the story text as it is now. Only mode "active" lets an automatic review count.
 // source = the files in the repository that the change uses, see usesOnlyCheckedFiles.
+/** A code for the exact text of a milestone, so that a scope approval holds only for what the owner approved. */
+export function scopeFingerprint({ number, title, description }) {
+  return createHash('sha256').update(JSON.stringify([number, title, description ?? ''])).digest('hex').slice(0, 40);
+}
+
+export function isScopeApproved(decisions, milestone) {
+  if (milestone?.state !== 'open') return false;
+  const newest = latestVerdict(decisions, { kind: 'scope', number: milestone.number });
+  return newest?.verdict === 'approve' && newest.sha === scopeFingerprint(milestone);
+}
+
+/** Without the owner's click on the review, only an open story in a milestone with an approved scope may merge. */
+function isApprovedStory(issue, decisions) {
+  return issue?.state === 'open' && issue.labels.some((l) => l.name === 'story') && isScopeApproved(decisions, issue.milestone);
+}
+
 export function evaluate({ number, sha, files, source, decisions, automatic = { mode: 'off', reviews: [] } }) {
   const needed = requiredDecisions(files);
   const verdicts = Object.fromEntries(
@@ -427,8 +444,7 @@ export function evaluate({ number, sha, files, source, decisions, automatic = { 
   );
   const eligible = canReviewAutomatically(files, automatic.folders, source);
   const automaticVerdict = automaticResult(automatic.reviews, { number, sha, story: automatic.story, rules: automatic.rules });
-  // Without the owner's click on the review, the story must belong to a milestone whose scope the owner approved.
-  const scoped = Boolean(automatic.milestone) && latestVerdict(decisions, { kind: 'scope', number: automatic.milestone })?.verdict === 'approve';
+  const scoped = isApprovedStory(automatic.issue, decisions);
   // The owner's recorded result always comes first. The automatic one only fills a gap.
   if (automatic.mode === 'active' && eligible && scoped && verdicts['independent-review'] === null && automaticVerdict === 'approve') {
     verdicts['independent-review'] = 'approve';

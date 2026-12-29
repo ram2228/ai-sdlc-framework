@@ -27,7 +27,7 @@ on:
         description: PR (or milestone) number
         required: true
       sha:
-        description: Full commit (- for scope)
+        description: Full commit (for scope, the code of the milestone)
         default: "-"
         required: true
       review_link:

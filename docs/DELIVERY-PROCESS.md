@@ -29,20 +29,20 @@ Work is tracked with issues, labels and milestones. One story is in progress at 
 | Security and data | Who can see what, and what if it leaks? | For every high or critical pull request |
 | Production | Is it ready, and can we roll it back? | For every release |
 
-**To record a decision:** when checks pass, the pull request gets a comment that lists the decisions needed and the commit. Open the form linked there, tick what you are deciding, paste the commit, type `APPROVE` or `REVISE` and the number in the last box, and run it. One run can cover several decisions. Claude may fill in the rest of the form, but never the last box, and only after the owner says they are ready.
+**To record a decision:** when checks pass, the pull request gets a comment that lists the decisions needed and the commit. Open the form linked there, tick what you are deciding, paste the commit (for scope, the code of the milestone), type `APPROVE` or `REVISE` and the number in the last box, and run it. One run can cover several decisions, but scope is recorded alone. If the code of the milestone is missing or old, nothing is recorded and the failed run shows the right one. Claude may fill in the rest of the form, but never the last box, and only after the owner says they are ready.
 
-The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch, for the full commit. A label or a comment saying "approved" does nothing, and a new commit needs a new decision. While a newer decision is still being recorded, the pull request cannot merge.
+The workflow run is the record. It holds the person, the decision, the commit and the time. It counts only if the owner's account started it on the default branch, for the full commit or the exact text of the milestone. A label or a comment saying "approved" does nothing, and a new commit needs a new decision. While a newer decision is still being recorded, the pull request cannot merge.
 
 The independent review is done by someone other than the owner. The owner records its result with a link to the review, and it does not count without one. That is not the owner's own review.
 
 What is enforced today:
 - Every merge needs an independent review. The only exception is a small, low-risk change that qualifies for the [automatic review](REVIEW-SECURITY-STANDARD.md#automatic-first-pass-review): there, two automatic approvals are enough, and Claude's pull request then merges without the owner.
-- The exception holds only for a story in a milestone whose scope the owner approved. If the scope decision is withdrawn, or the story leaves the milestone, the owner is asked again.
-- A story added later to an approved milestone is covered by that approval. Approve a milestone only if that is fine, and withdraw the scope to stop it.
+- The exception holds only for an open issue labelled `story` in an open milestone whose scope the owner approved. If that is no longer true, the owner is asked.
+- A scope approval holds for the exact title and description of the milestone. Editing either one ends it. **It does not list the stories:** a story added later is covered too. So say in the description what belongs in the milestone. To stop it, withdraw the scope or close the milestone.
 - The security and data gate blocks high and critical changes.
 - The architecture gate blocks new libraries, containers and services. Other design changes depend on the reviewer noticing them.
 - "Revise" on any gate blocks a merge.
-- Automation starts a story only when its milestone's scope is approved.
+- Automation starts a story only while its milestone is open and its scope approval holds.
 - There is no release workflow yet, so nothing can be deployed to production.
 
 **Only start *Owner decision*, *Policy* and *Claude work* from `main`.** GitHub also lets you pick another branch. These workflows refuse to run there, and decisions made there do not count.
