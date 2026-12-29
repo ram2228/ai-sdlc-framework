@@ -44,9 +44,12 @@ export function App() {
         </p>
       )}
       <ol>
-        {gates?.map((gate) => (
+        {gates?.map((gate, index) => (
           <li key={gate.position}>
-            <strong>{gate.name}</strong>
+            <strong>{gate.name}</strong>{' '}
+            <small>
+              {index + 1} of {gates.length}
+            </small>
             <span>{gate.question.trim() ? gate.question : 'No question yet.'}</span>
           </li>
         ))}
